@@ -4680,20 +4680,10 @@ app.get(
       `${safeTitle}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}.${extension}`;
 
     const uploaded = await drive.files.create({
-      requestBody: {
-        name: filename,
-        mimeType: file.mimetype,
-        parents: [folderId],
-      },
-
-      media: {
-        mimeType: file.mimetype,
-        body: Readable.from(file.buffer),
-      },
-
-      fields: "id,name",
-    });
-
+  requestBody: { name: file.originalname, parents: [FOLDER_ID] },
+  media: { mimeType: file.mimetype, body: stream },
+  fields: "id, name, mimeType",
+});
     const fileId = uploaded.data.id;
 
     try {
