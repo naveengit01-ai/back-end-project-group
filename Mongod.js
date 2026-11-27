@@ -39,8 +39,7 @@
     process.env.GOOGLE_OAUTH_CLIENT_SECRET,
     process.env.GOOGLE_OAUTH_REDIRECT_URI
   );
-
-
+  
   /* ================= MIDDLEWARE ================= */
 
   // Permanent frontend domains
@@ -330,8 +329,7 @@ async function uploadOccasionDonationFile(file, recipientName) {
     // These links are public. Use only if public media access
     // is acceptable for your donation feature.
     await drive.permissions.create({
-      fileId,
-
+      fileId: uploaded.data.id, 
       requestBody: {
         type: "anyone",
         role: "reader",
