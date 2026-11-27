@@ -2838,6 +2838,52 @@ app.post("/admin/login", async (req, res) => {
     });
   });
 
+
+// ==========================================
+// GET ADMIN DASHBOARD OVERVIEW STATISTICS
+// ==========================================
+
+app.get("/admin/dashboard/overview", requireAdmin, async (req, res) => {
+  try {
+    const [
+      totalUsers,
+      totalAdmins,
+      totalRiders,
+      totalDonations,
+      totalAdvertisements,
+      totalOccasionDonations,
+    ] = await Promise.all([
+      User.countDocuments({}),
+      Admin.countDocuments({}),
+      BecomeRider.countDocuments({}),
+      Donation.countDocuments({}),
+      Advertisement.countDocuments({}),
+      OccasionDonation.countDocuments({}),
+    ]);
+
+    return res.status(200).json({
+      status: "success",
+      message: "Dashboard statistics fetched successfully.",
+      data: {
+        totalUsers,
+        totalAdmins,
+        totalRiders,
+        totalDonations,
+        totalAdvertisements,
+        totalOccasionDonations,
+      },
+    });
+  } catch (error) {
+    console.error("Admin Dashboard Overview Error:", error);
+
+    return res.status(500).json({
+      status: "error",
+      message: "Unable to fetch dashboard statistics.",
+    });
+  }
+});
+
+
   // ============================================
   // DWJD - COMPLETE ADMIN CSV REPORT EXPORTS
   // ============================================
@@ -3172,7 +3218,25 @@ const requireRiderManagementAccess = async (req, res, next) => {
 
     // 7. Check permissions
     // GM automatically has full access.
+    const adminRole = String(
+  admin.role || ""
+).trim().toLowerCase();
     const isGM = role === "gm";
+    if (!isGM) {
+  return res.status(403).json({
+    status: "forbidden",
+    message:
+      "Only the General Manager can access organization reports.",
+  });
+}
+
+req.reportAdmin = {
+  id: String(admin._id),
+  username: admin.username,
+  role: adminRole,
+};
+
+return next();
 
     // Normal Admin needs create_rider responsibility.
     const canManageRiders =
