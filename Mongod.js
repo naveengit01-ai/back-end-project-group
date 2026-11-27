@@ -3218,25 +3218,46 @@ const requireRiderManagementAccess = async (req, res, next) => {
 
     // 7. Check permissions
     // GM automatically has full access.
+    
+    // ============================================
+    // VERIFY GENERAL MANAGER ROLE
+    // ============================================
+
     const adminRole = String(
-  admin.role || ""
-).trim().toLowerCase();
-    const isGM = role === "gm";
+      admin.role || ""
+    ).trim().toLowerCase();
+
+    const isGM =
+      admin.user_type === "admin" &&
+      adminRole === "gm";
+
     if (!isGM) {
-  return res.status(403).json({
-    status: "forbidden",
-    message:
-      "Only the General Manager can access organization reports.",
-  });
-}
+      console.log("GM ACCESS DENIED:", {
+        adminId: String(admin._id),
+        userType: admin.user_type,
+        role: admin.role,
+      });
 
-req.reportAdmin = {
-  id: String(admin._id),
-  username: admin.username,
-  role: adminRole,
-};
+      return res.status(403).json({
+        status: "forbidden",
+        message:
+          "Only the General Manager can access organization reports.",
+      });
+    }
 
-return next();
+    // Attach verified administrator information
+    req.reportAdmin = {
+      id: String(admin._id),
+      username: admin.username,
+      role: adminRole,
+    };
+
+    console.log("GM ACCESS GRANTED:", {
+      adminId: String(admin._id),
+      role: adminRole,
+    });
+
+    return next();
 
     // Normal Admin needs create_rider responsibility.
     const canManageRiders =
