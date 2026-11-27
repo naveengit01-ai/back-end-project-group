@@ -8983,14 +8983,20 @@ app.patch(
 //   "reason": "Invalid donation details"
 // }
 
+
 app.patch(
   "/api/occasion-donations/admin/:id/reject",
   requireAdmin,
   async (req, res) => {
     try {
       const { id } = req.params;
-      const { reason } = req.body || {};
 
+      // Accept either field name from the frontend.
+      const reason = String(
+        req.body?.reason ?? req.body?.rejectionReason ?? ""
+      ).trim();
+
+      // Validate donation ID.
       if (!mongoose.Types.ObjectId.isValid(id)) {
         return res.status(400).json({
           status: "error",
@@ -8998,16 +9004,15 @@ app.patch(
         });
       }
 
-      if (
-        typeof reason !== "string" ||
-        !reason.trim()
-      ) {
+      // Validate rejection reason.
+      if (reason.length < 5) {
         return res.status(400).json({
           status: "error",
-          message: "Rejection reason is required.",
+          message: "Rejection reason must be at least 5 characters.",
         });
       }
 
+      // Check Razorpay configuration.
       if (
         !process.env.RAZORPAY_KEY_ID ||
         !process.env.RAZORPAY_KEY_SECRET
@@ -9018,6 +9023,7 @@ app.patch(
         });
       }
 
+      // Find a paid donation awaiting admin review.
       const donation = await OccasionDonation.findOne({
         _id: id,
         paymentStatus: "paid",
@@ -9032,6 +9038,7 @@ app.patch(
         });
       }
 
+      // Validate Razorpay payment ID.
       if (!donation.razorpayPaymentId) {
         return res.status(400).json({
           status: "error",
@@ -9049,12 +9056,15 @@ app.patch(
         });
       }
 
-      // Razorpay amount is in paise.
+      // Razorpay amount must be provided in paise.
       const refundAmount = Math.round(
         Number(donation.amount) * 100
       );
 
-      if (!Number.isSafeInteger(refundAmount) || refundAmount <= 0) {
+      if (
+        !Number.isSafeInteger(refundAmount) ||
+        refundAmount <= 0
+      ) {
         return res.status(400).json({
           status: "error",
           message: "Invalid donation refund amount.",
@@ -9069,45 +9079,50 @@ app.patch(
           notes: {
             donationId: String(donation._id),
             referenceCode: donation.referenceCode || "",
-            rejectionReason: reason.trim(),
+            rejectionReason: reason,
             rejectedBy: String(req.admin.id),
           },
         }
       );
 
-      // Store refund details.
+      // Store refund and rejection details.
       donation.refundId = refund.id || "";
-      donation.rejectionReason = reason.trim();
+      donation.rejectionReason = reason;
       donation.reviewedBy = req.admin.id;
       donation.reviewedAt = new Date();
       donation.greetingStatus = "cancelled";
 
       if (refund.status === "processed") {
+        // Refund successfully completed.
         donation.paymentStatus = "refunded";
         donation.refundedAt = new Date();
         donation.adminStatus = "rejected";
         donation.refundError = "";
       } else {
-        // Payment remains paid until Razorpay confirms the refund.
+        // Refund initiated but not yet completed.
         donation.adminStatus = "rejected";
         donation.refundError =
           `Refund initiated with status: ${refund.status}`;
       }
 
+      // Save donation changes.
       await donation.save();
 
+      // Send successful response.
       return res.status(200).json({
         status: "success",
         message:
           refund.status === "processed"
             ? "Donation rejected and refund completed."
             : "Donation rejected and refund initiated. Awaiting Razorpay confirmation.",
+
         refund: {
           id: refund.id,
           status: refund.status,
           amount: refund.amount,
           currency: refund.currency,
         },
+
         donation: {
           id: donation._id,
           referenceCode: donation.referenceCode,
@@ -9123,12 +9138,15 @@ app.patch(
       return res.status(500).json({
         status: "error",
         message:
+          error.error?.description ||
+          error.description ||
+          error.message ||
           "Unable to complete the rejection or refund request.",
-        error: error.error?.description || error.message,
       });
     }
   }
 );
+
 
 
 /* =========================================================
