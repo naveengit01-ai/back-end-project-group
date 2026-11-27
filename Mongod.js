@@ -447,32 +447,36 @@ console.log("Admin collection:", Admin.collection.name);
         });
       }
 
-      // Check the current database role and assigned roles.
-      const assignedRoles = Array.isArray(admin.roles)
-        ? admin.roles.map((role) =>
-            String(role).toLowerCase()
-          )
-        : [];
+      
+// Check the current database role.
+const adminRole = String(admin.role || "").toLowerCase();
 
-      const isGM =
-        String(admin.user_type || "").toLowerCase() === "gm" ||
-        assignedRoles.includes("gm");
+const isGM =
+  String(admin.user_type || "").toLowerCase() === "gm" ||
+  adminRole === "gm";
 
-      if (!isGM) {
-        return res.status(403).json({
-          status: "forbidden",
-          message:
-            "Only the General Manager can access organization reports.",
-        });
-      }
+if (!isGM) {
+  console.log("GM ACCESS DENIED:", {
+    userType: admin.user_type,
+    role: admin.role,
+    adminId: String(admin._id),
+  });
 
-      req.reportAdmin = {
-        id: String(admin._id),
-        username: admin.username,
-        roles: assignedRoles,
-      };
+  return res.status(403).json({
+    status: "forbidden",
+    message:
+      "Only the General Manager can access organization reports.",
+  });
+}
 
-      return next();
+req.reportAdmin = {
+  id: String(admin._id),
+  username: admin.username,
+  role: adminRole,
+};
+
+return next();
+
     } catch (error) {
       if (
         error.name === "TokenExpiredError" ||
