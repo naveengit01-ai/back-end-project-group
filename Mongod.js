@@ -9556,6 +9556,208 @@ app.get(
    END OF OCCASION MONEY DONATION APIs
 ========================================================= */
 
+/* =========================================================
+   NEARBY CARE HOMES (Orphanages / Old age homes)
+   GET /api/nearby-care-homes?lat=16.17&lng=81.13
+
+   WHERE TO PASTE:
+   In your server file, just ABOVE this line near the bottom:
+     /* ================= SERVER START ================= */
+
+   No new npm packages are needed (uses the axios you already import).
+
+   What it does:
+   - Asks the free OpenStreetMap Overpass servers for care homes
+     within 25 km, trying several servers if one is busy (502/504).
+   - Remembers results for 30 minutes, so repeat visits never hit
+     Overpass again.
+   - Combines identical requests that arrive at the same time.
+   - If every Overpass server is down, returns the last saved result
+     (up to 24 hours old) instead of an error.
+   - Limits each visitor to 30 searches per 10 minutes.
+========================================================= */
+
+const OVERPASS_MIRRORS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
+
+const NEARBY_RADIUS_METERS = 25000;
+const NEARBY_CACHE_TTL_MS = 30 * 60 * 1000; // fresh for 30 minutes
+const NEARBY_STALE_MS = 24 * 60 * 60 * 1000; // usable as a backup for 24 hours
+const NEARBY_CACHE_MAX_ENTRIES = 200;
+
+// The name search is the heaviest part of the query. If Overpass is
+// still flaky, set this to false (you will only get places that are
+// officially tagged as social facilities, nursing homes or orphanages).
+const INCLUDE_NAME_SEARCH = true;
+
+const nearbyCache = new Map(); // "lat,lng" -> { t, elements }
+const nearbyInFlight = new Map(); // "lat,lng" -> Promise
+const nearbyHits = new Map(); // ip -> { count, resetAt }
+
+function buildNearbyQuery(lat, lng) {
+  const r = NEARBY_RADIUS_METERS;
+
+  const nameSearch = INCLUDE_NAME_SEARCH
+    ? `
+  nwr(around:${r},${lat},${lng})["name"~"orphan|anath|children.?s home|child ?care|childcare|bal ?sadan|bal ?bhavan|balika|old.?age|oldage|vriddh|vridh|senior citizen|elderly|home for the aged|అనాథ|వృద్ధ",i]["amenity"!~"^(school|college|university|kindergarten|place_of_worship|restaurant|cafe|fuel|bank|hospital|clinic|pharmacy)$"];`
+    : "";
+
+  return `
+[out:json][timeout:25];
+(
+  nwr(around:${r},${lat},${lng})["social_facility"];
+  nwr(around:${r},${lat},${lng})["amenity"~"^(nursing_home|orphanage)$"];${nameSearch}
+);
+out center tags;
+`;
+}
+
+async function queryOverpass(query) {
+  let lastError;
+
+  for (const url of OVERPASS_MIRRORS) {
+    try {
+      const response = await axios.post(
+        url,
+        `data=${encodeURIComponent(query)}`,
+        {
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            // Overpass asks apps to identify themselves.
+            "User-Agent": `DWJD/1.0 (${process.env.FRONTEND_URL || "https://www.dwjd.online"})`,
+          },
+          timeout: 30000,
+        }
+      );
+
+      if (!Array.isArray(response.data?.elements)) {
+        throw new Error("Unexpected Overpass response");
+      }
+
+      return response.data.elements;
+    } catch (error) {
+      lastError = error;
+
+      console.warn(
+        `Overpass mirror failed (${url}):`,
+        error.response?.status || error.code || error.message
+      );
+    }
+  }
+
+  throw lastError || new Error("All Overpass servers failed");
+}
+
+function nearbyRateLimit(req, res, next) {
+  const forwarded = String(req.headers["x-forwarded-for"] || "")
+    .split(",")[0]
+    .trim();
+
+  const ip = forwarded || req.socket.remoteAddress || "unknown";
+  const now = Date.now();
+  const record = nearbyHits.get(ip);
+
+  if (nearbyHits.size > 5000) {
+    nearbyHits.clear();
+  }
+
+  if (!record || now > record.resetAt) {
+    nearbyHits.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    return next();
+  }
+
+  record.count += 1;
+
+  if (record.count > 30) {
+    return res.status(429).json({
+      status: "error",
+      message: "Too many searches. Please try again in a few minutes.",
+    });
+  }
+
+  return next();
+}
+
+app.get("/api/nearby-care-homes", nearbyRateLimit, async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    Math.abs(lat) > 90 ||
+    Math.abs(lng) > 180
+  ) {
+    return res.status(400).json({
+      status: "error",
+      message: "Valid lat and lng values are required.",
+    });
+  }
+
+  // Round to 2 decimals (about 1 km) so nearby visitors share one result.
+  const roundedLat = Number(lat.toFixed(2));
+  const roundedLng = Number(lng.toFixed(2));
+  const key = `${roundedLat},${roundedLng}`;
+
+  const cached = nearbyCache.get(key);
+
+  if (cached && Date.now() - cached.t < NEARBY_CACHE_TTL_MS) {
+    return res.status(200).json({
+      status: "success",
+      cached: true,
+      elements: cached.elements,
+    });
+  }
+
+  try {
+    let pending = nearbyInFlight.get(key);
+
+    if (!pending) {
+      pending = queryOverpass(buildNearbyQuery(roundedLat, roundedLng)).finally(
+        () => nearbyInFlight.delete(key)
+      );
+
+      nearbyInFlight.set(key, pending);
+    }
+
+    const elements = await pending;
+
+    // Keep the cache small.
+    if (nearbyCache.size >= NEARBY_CACHE_MAX_ENTRIES) {
+      nearbyCache.delete(nearbyCache.keys().next().value);
+    }
+
+    nearbyCache.set(key, { t: Date.now(), elements });
+
+    return res.status(200).json({
+      status: "success",
+      cached: false,
+      elements,
+    });
+  } catch (error) {
+    // Every Overpass server failed: fall back to older saved data if we have it.
+    if (cached && Date.now() - cached.t < NEARBY_STALE_MS) {
+      return res.status(200).json({
+        status: "success",
+        cached: true,
+        stale: true,
+        elements: cached.elements,
+      });
+    }
+
+    console.error("Nearby care homes error:", error.message);
+
+    return res.status(502).json({
+      status: "error",
+      message:
+        "The free map service is busy right now. Please try again in a minute.",
+    });
+  }
+});
+
   /* ================= SERVER START ================= */
   const PORT = process.env.PORT || 5000;
   app.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
