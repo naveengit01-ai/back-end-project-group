@@ -13,7 +13,7 @@
   const Razorpay = require("razorpay");
   // Models
   const https = require("https");
-
+  const router = express.Router();
   const User = require("./models/User");
   const Donation = require("./models/Donation");
   const Advertisement = require("./models/Advertisement");
