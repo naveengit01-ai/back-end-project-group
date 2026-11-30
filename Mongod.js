@@ -9555,28 +9555,7 @@ app.get(
 /* =========================================================
    END OF OCCASION MONEY DONATION APIs
 ========================================================= */
-
-/* =========================================================
-   NEARBY CARE HOMES (Orphanages / Old age homes)
-   GET /api/nearby-care-homes?lat=16.17&lng=81.13
-
-   WHERE TO PASTE:
-   In your server file, just ABOVE this line near the bottom:
-     /* ================= SERVER START ================= */
-
-   No new npm packages are needed (uses the axios you already import).
-
-   What it does:
-   - Asks the free OpenStreetMap Overpass servers for care homes
-     within 25 km, trying several servers if one is busy (502/504).
-   - Remembers results for 30 minutes, so repeat visits never hit
-     Overpass again.
-   - Combines identical requests that arrive at the same time.
-   - If every Overpass server is down, returns the last saved result
-     (up to 24 hours old) instead of an error.
-   - Limits each visitor to 30 searches per 10 minutes.
-========================================================= */
-
+  
 const OVERPASS_MIRRORS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.kumi.systems/api/interpreter",
