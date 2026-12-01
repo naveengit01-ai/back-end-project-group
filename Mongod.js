@@ -10206,6 +10206,8 @@ router.get("/health", async (req, res) => {
     results,
   });
 });
+app.use("/nearby", router);
+console.log("✅ /nearby routes mounted");
 
 /* ============================================================
    END OF DWJD NEARBY CARE FINDER API
