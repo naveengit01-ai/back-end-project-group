@@ -2,7 +2,7 @@ require("dotenv").config();
 const mongoose = require("mongoose");
 const { google } = require("googleapis");
 
-const OccasionDonation = require("../models/OccasionDonation");
+const OccasionDonation = require("../src/models/OccasionDonation");
 
 // Copy the env names from Mongod.js lines 37-42
 const googleOAuthClient = new google.auth.OAuth2(

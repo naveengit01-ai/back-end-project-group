@@ -1,9 +1,19 @@
+# Dependencies
+node_modules/
+
+# Secrets
 .env
-<<<<<<< HEAD
+.env.*
+!.env.example
+
 # Python
 __pycache__/
 *.pyc
-.envgit rm -r --cached LLM_MODEL/__pycache__
-=======
->>>>>>> c765dcc1e2d0bf4a98963356936c3162381cd310
-scripts
+
+# One-off maintenance scripts
+scripts/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log

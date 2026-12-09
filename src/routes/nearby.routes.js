@@ -1,0 +1,665 @@
+const express = require("express");
+const https = require("https");
+const axios = require("axios");
+const { config } = require("../config");
+
+/* ============================================================
+   DWJD NEARBY CARE FINDER
+   Orphanages / old-age homes from OpenStreetMap (Overpass),
+   reverse geocoding (Nominatim) and road routing (OSRM).
+============================================================ */
+
+const router = express.Router();
+
+const DWJD_MAP_MAX_RADIUS_KM = 25;
+
+const DWJD_OVERPASS_SERVERS = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
+
+const DWJD_USER_AGENT = config.userAgent;
+
+const DWJD_OVERPASS_TIMEOUT_MS = 25000; // full search
+const DWJD_OVERPASS_LIGHT_TIMEOUT_MS = 15000; // quick fallback search
+const DWJD_PLACES_CACHE_MS = 15 * 60 * 1000; // 15 minutes
+const DWJD_AREA_CACHE_MS = 24 * 60 * 60 * 1000; // 24 hours
+const DWJD_ROUTE_CACHE_MS = 30 * 60 * 1000; // 30 minutes
+const DWJD_CACHE_MAX_ENTRIES = 300;
+
+// Force IPv4. Many networks hang on IPv6 to the map servers, which shows up
+// as "timeout exceeded" on every server.
+const dwjdHttpsAgent = new https.Agent({ family: 4, keepAlive: true });
+
+/* ============================================================
+   SMALL TTL CACHE
+============================================================ */
+
+class DwjdCache {
+  constructor(ttlMs, maxEntries = DWJD_CACHE_MAX_ENTRIES) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+    this.store = new Map();
+  }
+
+  get(key) {
+    const entry = this.store.get(key);
+
+    if (!entry) return undefined;
+
+    if (Date.now() - entry.time > this.ttlMs) {
+      this.store.delete(key);
+      return undefined;
+    }
+
+    return entry.value;
+  }
+
+  set(key, value) {
+    if (this.store.size >= this.maxEntries) {
+      // Map keeps insertion order, so the first key is the oldest
+      this.store.delete(this.store.keys().next().value);
+    }
+
+    this.store.set(key, { time: Date.now(), value });
+  }
+}
+
+const dwjdPlacesCache = new DwjdCache(DWJD_PLACES_CACHE_MS);
+const dwjdAreaCache = new DwjdCache(DWJD_AREA_CACHE_MS);
+const dwjdRouteCache = new DwjdCache(DWJD_ROUTE_CACHE_MS);
+
+// Requests for the same place that are already running share one result
+const dwjdInFlight = new Map();
+
+/* ============================================================
+   1. VALIDATE INPUT
+============================================================ */
+
+function dwjdIsValidCoordinate(lat, lng) {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function dwjdReadNumber(value) {
+  if (value === undefined || value === null || value === "") {
+    return NaN;
+  }
+
+  return Number(value);
+}
+
+/* ============================================================
+   2. DISTANCE AND BOUNDING BOX
+============================================================ */
+
+function dwjdGetDistance(lat1, lng1, lat2, lng2) {
+  const earthRadius = 6371; // km
+
+  const toRadians = (degrees) => (degrees * Math.PI) / 180;
+
+  const dLat = toRadians(lat2 - lat1);
+  const dLng = toRadians(lng2 - lng1);
+
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRadians(lat1)) *
+      Math.cos(toRadians(lat2)) *
+      Math.sin(dLng / 2) ** 2;
+
+  return earthRadius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// A bounding box is much cheaper for Overpass than "around"
+function dwjdBoundingBox(lat, lng, radiusKm) {
+  const dLat = radiusKm / 111;
+  const dLng = radiusKm / (111 * Math.cos((lat * Math.PI) / 180));
+
+  const south = (lat - dLat).toFixed(5);
+  const west = (lng - dLng).toFixed(5);
+  const north = (lat + dLat).toFixed(5);
+  const east = (lng + dLng).toFixed(5);
+
+  return `${south},${west},${north},${east}`;
+}
+
+/* ============================================================
+   3. OVERPASS QUERY
+   Full query  = tagged places + name search (most complete, slower)
+   Light query = tagged places only (fast, used as a fallback)
+============================================================ */
+
+const DWJD_FACILITY_NAMES =
+  "orphan|anath|children.?s home|child ?care|childcare|bal ?sadan|bal ?bhavan|balika|old.?age|oldage|vriddh|vridh|senior citizen|elderly|home for the aged|అనాథ|వృద్ధ";
+
+const DWJD_EXCLUDED_AMENITIES =
+  "^(school|college|university|kindergarten|place_of_worship|restaurant|cafe|fuel|bank|hospital|clinic|pharmacy)$";
+
+function dwjdBuildOverpassQuery(lat, lng, radiusKm, { light = false } = {}) {
+  const bbox = dwjdBoundingBox(lat, lng, radiusKm);
+
+  const nameSearch = light
+    ? ""
+    : `nw["name"~"${DWJD_FACILITY_NAMES}",i]["amenity"!~"${DWJD_EXCLUDED_AMENITIES}"](${bbox});`;
+
+  return `
+[out:json][timeout:25];
+(
+  nwr["social_facility"](${bbox});
+  nwr["amenity"~"^(nursing_home|orphanage)$"](${bbox});
+  ${nameSearch}
+);
+out center tags;
+`;
+}
+
+/* ============================================================
+   4. FETCH FROM ALL SERVERS AT THE SAME TIME
+   The first good answer wins and the other requests are cancelled.
+============================================================ */
+
+async function dwjdFetchOverpass(query, timeoutMs = DWJD_OVERPASS_TIMEOUT_MS) {
+  const controllers = [];
+
+  const attempts = DWJD_OVERPASS_SERVERS.map(async (server) => {
+    const controller = new AbortController();
+    controllers.push(controller);
+
+    try {
+      const response = await axios.post(
+        server,
+        new URLSearchParams({ data: query }).toString(),
+        {
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": DWJD_USER_AGENT,
+          },
+          timeout: timeoutMs,
+          signal: controller.signal,
+          httpsAgent: dwjdHttpsAgent,
+        }
+      );
+
+      if (!Array.isArray(response.data?.elements)) {
+        throw new Error("Invalid OpenStreetMap response.");
+      }
+
+      return response.data.elements;
+    } catch (error) {
+      if (!axios.isCancel(error)) {
+        console.error(
+          `DWJD Overpass server failed: ${server}`,
+          error.response?.status || "",
+          error.response?.data
+            ? String(error.response.data).slice(0, 200)
+            : error.message
+        );
+      }
+
+      throw error;
+    }
+  });
+
+  try {
+    const elements = await Promise.any(attempts);
+
+    controllers.forEach((controller) => controller.abort());
+
+    return elements;
+  } catch {
+    throw new Error("All OpenStreetMap servers are unavailable.");
+  }
+}
+
+/* ============================================================
+   5. CLASSIFY FACILITIES
+============================================================ */
+
+const DWJD_ORPHANAGE_PATTERN =
+  /orphan|anath|children.?s home|child ?care|childcare|bal ?sadan|bal ?bhavan|balika|అనాథ/i;
+
+const DWJD_OLD_AGE_PATTERN =
+  /old.?age|oldage|vriddh|vridh|senior.?citizen|elderly|home for the aged|\baged\b|వృద్ధ/i;
+
+function dwjdClassifyFacility(tags = {}) {
+  const name = [
+    tags.name || "",
+    tags["name:en"] || "",
+    tags["name:te"] || "",
+  ].join(" ");
+
+  const socialFacility = String(tags.social_facility || "").toLowerCase();
+  const socialFor = String(tags["social_facility:for"] || "").toLowerCase();
+  const amenity = String(tags.amenity || "").toLowerCase();
+
+  if (DWJD_ORPHANAGE_PATTERN.test(name)) return "orphanage";
+  if (DWJD_OLD_AGE_PATTERN.test(name)) return "oldage";
+
+  if (amenity === "orphanage" || /orphan|child|juvenile/.test(socialFor)) {
+    return "orphanage";
+  }
+
+  if (
+    amenity === "nursing_home" ||
+    /nursing_home|assisted_living/.test(socialFacility) ||
+    /senior|elder|old|aged|retire/.test(socialFor)
+  ) {
+    return "oldage";
+  }
+
+  return "other";
+}
+
+/* ============================================================
+   6. FORMAT ADDRESS
+============================================================ */
+
+function dwjdBuildFacilityAddress(tags = {}) {
+  const parts = [
+    tags["addr:housename"],
+    tags["addr:street"],
+    tags["addr:suburb"] || tags["addr:neighbourhood"],
+    tags["addr:city"] || tags["addr:town"] || tags["addr:village"],
+    tags["addr:district"],
+    tags["addr:state"],
+    tags["addr:postcode"],
+  ].filter(Boolean);
+
+  return parts.length ? [...new Set(parts)].join(", ") : "Address not available";
+}
+
+/* ============================================================
+   7. FORMAT FACILITIES FOR THE REACT PAGE
+============================================================ */
+
+function dwjdFormatFacilities(elements, userLat, userLng, radiusKm) {
+  const seen = new Set();
+  const facilities = [];
+
+  for (const element of elements) {
+    const lat = element.lat ?? element.center?.lat;
+    const lng = element.lon ?? element.center?.lon;
+
+    if (!dwjdIsValidCoordinate(lat, lng)) continue;
+
+    const id = `${element.type}-${element.id}`;
+
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const tags = element.tags || {};
+    const type = dwjdClassifyFacility(tags);
+    const distance = dwjdGetDistance(userLat, userLng, lat, lng);
+
+    if (distance > radiusKm) continue;
+
+    const defaultName =
+      type === "orphanage"
+        ? "Orphanage"
+        : type === "oldage"
+          ? "Old age home"
+          : "Social care centre";
+
+    facilities.push({
+      id,
+      type,
+      name: tags.name || tags["name:en"] || tags["name:te"] || defaultName,
+      address: dwjdBuildFacilityAddress(tags),
+      distance: Number(distance.toFixed(2)),
+      lat,
+      lon: lng,
+      phone: tags.phone || tags["contact:phone"] || tags["contact:mobile"] || "",
+      website: tags.website || tags["contact:website"] || "",
+      hours: tags.opening_hours || "",
+    });
+  }
+
+  facilities.sort((a, b) => a.distance - b.distance);
+
+  return facilities;
+}
+
+/* ============================================================
+   8. LOAD PLACES (cache + duplicate guard + quick fallback)
+============================================================ */
+
+function dwjdPlacesKey(lat, lng, radiusKm) {
+  return `${lat.toFixed(2)},${lng.toFixed(2)},${radiusKm}`;
+}
+
+async function dwjdLoadPlaces(lat, lng, radiusKm) {
+  const key = dwjdPlacesKey(lat, lng, radiusKm);
+
+  const cached = dwjdPlacesCache.get(key);
+
+  if (cached) {
+    return { ...cached, cached: true };
+  }
+
+  if (dwjdInFlight.has(key)) {
+    return dwjdInFlight.get(key);
+  }
+
+  const job = (async () => {
+    let partial = false;
+    let elements;
+
+    try {
+      // Complete search first
+      elements = await dwjdFetchOverpass(
+        dwjdBuildOverpassQuery(lat, lng, radiusKm)
+      );
+    } catch {
+      // Fallback: quick tag-only search so the page still gets results
+      elements = await dwjdFetchOverpass(
+        dwjdBuildOverpassQuery(lat, lng, radiusKm, { light: true }),
+        DWJD_OVERPASS_LIGHT_TIMEOUT_MS
+      );
+
+      partial = true;
+    }
+
+    const value = {
+      places: dwjdFormatFacilities(elements, lat, lng, radiusKm),
+      partial,
+      cached: false,
+    };
+
+    // Only complete results are cached
+    if (!partial) {
+      dwjdPlacesCache.set(key, value);
+    }
+
+    return value;
+  })();
+
+  dwjdInFlight.set(key, job);
+
+  try {
+    return await job;
+  } finally {
+    dwjdInFlight.delete(key);
+  }
+}
+
+/* ============================================================
+   ROUTE 1: GET /nearby/facilities
+   ?lat=16.18&lng=81.13&radiusKm=25
+============================================================ */
+
+router.get("/facilities", async (req, res) => {
+  try {
+    const lat = dwjdReadNumber(req.query.lat);
+    const lng = dwjdReadNumber(req.query.lng);
+    const requestedRadius = dwjdReadNumber(req.query.radiusKm ?? 25);
+
+    if (!dwjdIsValidCoordinate(lat, lng)) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid latitude and longitude are required.",
+      });
+    }
+
+    if (!Number.isFinite(requestedRadius) || requestedRadius <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Radius must be a positive number.",
+      });
+    }
+
+    const radiusKm = Math.min(requestedRadius, DWJD_MAP_MAX_RADIUS_KM);
+
+    const { places, partial, cached } = await dwjdLoadPlaces(lat, lng, radiusKm);
+
+    return res.status(200).json({
+      success: true,
+      message: partial
+        ? "Showing quick results. Some places found only by name may be missing."
+        : "Nearby facilities loaded successfully.",
+      partial: Boolean(partial),
+      cached: Boolean(cached),
+      count: places.length,
+      radiusKm,
+      places,
+    });
+  } catch (error) {
+    console.error("DWJD nearby facilities error:", error.message);
+
+    return res.status(502).json({
+      success: false,
+      message:
+        "Unable to load nearby facilities. The map service may be busy. Please try again.",
+    });
+  }
+});
+
+/* ============================================================
+   ROUTE 2: GET /nearby/reverse
+   ?lat=16.18&lng=81.13
+============================================================ */
+
+router.get("/reverse", async (req, res) => {
+  try {
+    const lat = dwjdReadNumber(req.query.lat);
+    const lng = dwjdReadNumber(req.query.lng);
+
+    if (!dwjdIsValidCoordinate(lat, lng)) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid latitude and longitude are required.",
+      });
+    }
+
+    // Nominatim allows about 1 request per second, so results are cached
+    const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+    const cached = dwjdAreaCache.get(key);
+
+    if (cached !== undefined) {
+      return res.status(200).json({
+        success: true,
+        areaName: cached,
+        cached: true,
+      });
+    }
+
+    const response = await axios.get(
+      "https://nominatim.openstreetmap.org/reverse",
+      {
+        params: {
+          lat,
+          lon: lng,
+          format: "jsonv2",
+          zoom: 12,
+        },
+        headers: {
+          "User-Agent": DWJD_USER_AGENT,
+          "Accept-Language": "en",
+        },
+        timeout: 12000,
+        httpsAgent: dwjdHttpsAgent,
+      }
+    );
+
+    const address = response.data?.address || {};
+
+    const areaName = [
+      address.suburb ||
+        address.village ||
+        address.town ||
+        address.city ||
+        address.municipality,
+      address.state_district || address.county,
+      address.state,
+    ]
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(", ");
+
+    dwjdAreaCache.set(key, areaName || "");
+
+    return res.status(200).json({
+      success: true,
+      areaName: areaName || "",
+    });
+  } catch (error) {
+    console.error("DWJD reverse geocoding error:", error.message);
+
+    return res.status(502).json({
+      success: false,
+      message: "Unable to identify the current area.",
+    });
+  }
+});
+
+/* ============================================================
+   ROUTE 3: GET /nearby/route
+   ?fromLat=..&fromLng=..&toLat=..&toLng=..
+============================================================ */
+
+router.get("/route", async (req, res) => {
+  try {
+    const fromLat = dwjdReadNumber(req.query.fromLat);
+    const fromLng = dwjdReadNumber(req.query.fromLng);
+    const toLat = dwjdReadNumber(req.query.toLat);
+    const toLng = dwjdReadNumber(req.query.toLng);
+
+    if (
+      !dwjdIsValidCoordinate(fromLat, fromLng) ||
+      !dwjdIsValidCoordinate(toLat, toLng)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid starting and destination coordinates are required.",
+      });
+    }
+
+    const key = [fromLat, fromLng, toLat, toLng]
+      .map((value) => value.toFixed(4))
+      .join(",");
+
+    const cached = dwjdRouteCache.get(key);
+
+    if (cached) {
+      return res.status(200).json({
+        success: true,
+        route: cached,
+        cached: true,
+      });
+    }
+
+    const coordinates = `${fromLng},${fromLat};${toLng},${toLat}`;
+
+    const response = await axios.get(
+      `https://router.project-osrm.org/route/v1/driving/${coordinates}`,
+      {
+        params: {
+          overview: "full",
+          geometries: "geojson",
+        },
+        headers: { "User-Agent": DWJD_USER_AGENT },
+        timeout: 20000,
+        httpsAgent: dwjdHttpsAgent,
+      }
+    );
+
+    const route = response.data?.routes?.[0];
+
+    if (
+      response.data?.code !== "Ok" ||
+      !route ||
+      !Array.isArray(route.geometry?.coordinates)
+    ) {
+      return res.status(404).json({
+        success: false,
+        message: "No road route was found.",
+      });
+    }
+
+    const result = {
+      distanceKm: Number((route.distance / 1000).toFixed(2)),
+      durationMin: Number((route.duration / 60).toFixed(2)),
+      latlngs: route.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+    };
+
+    dwjdRouteCache.set(key, result);
+
+    return res.status(200).json({
+      success: true,
+      route: result,
+    });
+  } catch (error) {
+    console.error("DWJD road routing error:", error.message);
+
+    return res.status(502).json({
+      success: false,
+      message: "Unable to calculate the road route.",
+    });
+  }
+});
+
+/* ============================================================
+   ROUTE 4: GET /nearby/health
+   Open this in the browser to see which map servers your
+   computer or host can reach.
+============================================================ */
+
+router.get("/health", async (req, res) => {
+  const targets = [
+    ...DWJD_OVERPASS_SERVERS.map((url) => ({
+      name: url,
+      url: url.replace("/interpreter", "/status"),
+    })),
+    {
+      name: "https://nominatim.openstreetmap.org",
+      url: "https://nominatim.openstreetmap.org/status.php?format=json",
+    },
+    {
+      name: "https://router.project-osrm.org",
+      url: "https://router.project-osrm.org/route/v1/driving/81.13,16.18;81.14,16.19?overview=false",
+    },
+  ];
+
+  const results = await Promise.all(
+    targets.map(async (target) => {
+      const started = Date.now();
+
+      try {
+        const response = await axios.get(target.url, {
+          headers: { "User-Agent": DWJD_USER_AGENT },
+          timeout: 10000,
+          httpsAgent: dwjdHttpsAgent,
+          validateStatus: () => true,
+        });
+
+        return {
+          server: target.name,
+          reachable: true,
+          httpStatus: response.status,
+          ms: Date.now() - started,
+        };
+      } catch (error) {
+        return {
+          server: target.name,
+          reachable: false,
+          error: error.code || error.message,
+          ms: Date.now() - started,
+        };
+      }
+    })
+  );
+
+  return res.status(200).json({
+    success: true,
+    checkedAt: new Date().toISOString(),
+    results,
+  });
+});
+
+module.exports = router;

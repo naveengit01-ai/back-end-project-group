@@ -5,10 +5,10 @@ PROJECT OVERVIEW
 DWJD (Don't Waste, Just Donate) is a web-based donation and delivery management platform that connects donors, delivery riders, and recipients. It aims to reduce food wastage by helping surplus food and essential items reach people in need through a secure, verified workflow.
 
 LIVE WEBSITE
-https://dwjd.vercel.app/
+https://www.dwjd.online/
 
 PROJECT LINKS
-- DWJD live website: https://dwjd.vercel.app/
+- DWJD live website: https://www.dwjd.online/
 - Signup, login, dashboard, and other internal page URLs: Navigate through the live website. Separate direct URLs were not provided.
 - Backend API URL: Not provided.
 - Source-code repository URL: Not provided.
@@ -19,7 +19,7 @@ WHO USES DWJD?
 3. Admin - Manages the platform.
 
 HOW TO SIGN UP
-1. Open https://dwjd.vercel.app/
+1. Open https://www.dwjd.online/
 2. Click Sign Up.
 3. Enter your name, email, and password, and select User or Rider.
 4. A one-time password (OTP) is sent to your email.
@@ -27,7 +27,7 @@ HOW TO SIGN UP
 6. After verification, log in.
 
 HOW TO LOG IN
-1. Open https://dwjd.vercel.app/
+1. Open https://www.dwjd.online/
 2. Navigate to Login.
 3. Enter your email and password.
 4. Select the correct role (User or Rider).
@@ -164,7 +164,7 @@ Team members:
 CONTACT AND SUPPORT
 For issues or queries, contact the DWJD support team through the platform.
 
-Live website: https://dwjd.vercel.app/
+Live website: https://www.dwjd.online/
 
 NOTE ABOUT LINKS
 Only the live website URL was supplied in the project description. Direct URLs for individual pages, the backend API, and the source-code repository were not provided, so they have not been guessed.
