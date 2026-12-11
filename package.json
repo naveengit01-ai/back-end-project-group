@@ -1,0 +1,31 @@
+{
+  "name": "dwjd-backend",
+  "version": "1.0.0",
+  "description": "Food & Clothes Donation Backend (MongoDB)",
+  "main": "Mongod.js",
+  "scripts": {
+    "start": "node Mongod.js",
+    "dev": "nodemon Mongod.js"
+  },
+  "dependencies": {
+    "axios": "^1.20.0",
+    "bcrypt": "^6.0.0",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^4.22.3",
+    "express-rate-limit": "^7.5.1",
+    "googleapis": "^186.0.0",
+    "helmet": "^8.3.1",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.0.2",
+    "multer": "^2.4.0",
+    "node-cron": "^4.6.0",
+    "nodemailer": "^10.1.7",
+    "razorpay": "^2.9.8",
+    "socket.io": "^4.8.4"
+  },
+  "devDependencies": {
+    "nodemon": "^1.14.10"
+  }
+}
