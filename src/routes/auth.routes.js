@@ -453,19 +453,33 @@ router.post(
 // GOOGLE OAUTH
 // ------------------------------------------------------------------
 
-function signState(userType) {
-  const payload = Buffer.from(
-    JSON.stringify({
-      user_type: userType,
-      nonce: crypto.randomBytes(32).toString("hex"),
-      created_at: Date.now(),
-    })
-  ).toString("base64url");
+// The Android app can't sign in with Google inside its web view (Google
+// blocks that), so it opens a browser tab and gets the result back on this
+// link, which Android hands to the app. Keep in step with the app
+// (project_group: src/lib/native.js and AndroidManifest.xml).
+const APP_RETURN_LINK = "online.dwjd.app://auth/callback";
+// base64url(SHA-256(code_verifier)), as in RFC 7636 (PKCE, S256).
+const CODE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
+const CODE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
+
+const pkceChallenge = (verifier) => crypto.createHash("sha256").update(verifier).digest("base64url");
+
+function signState(userType, codeChallenge) {
+  const data = {
+    user_type: userType,
+    nonce: crypto.randomBytes(32).toString("hex"),
+    created_at: Date.now(),
+  };
+  if (codeChallenge) data.code_challenge = codeChallenge;
+
+  const payload = Buffer.from(JSON.stringify(data)).toString("base64url");
   const signature = crypto.createHmac("sha256", config.google.stateSecret).update(payload).digest("base64url");
-  return { state: `${payload}.${signature}`, nonce: JSON.parse(Buffer.from(payload, "base64url")).nonce };
+  return { state: `${payload}.${signature}`, nonce: data.nonce };
 }
 
-function verifyState(state) {
+// The state's contents if we signed it, else null. Freshness is checked
+// separately so that even an expired app sign-in still returns to the app.
+function readState(state) {
   try {
     const [payload, signature] = String(state).split(".");
     if (!payload || !signature) return null;
@@ -474,15 +488,15 @@ function verifyState(state) {
     const actual = Buffer.from(signature, "base64url");
     if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return null;
 
-    const data = JSON.parse(Buffer.from(payload, "base64url").toString());
-    const age = Date.now() - data.created_at;
-    if (!["user", "rider"].includes(data.user_type) || !data.nonce || age > 10 * 60 * 1000 || age < 0) {
-      return null;
-    }
-    return data;
+    return JSON.parse(Buffer.from(payload, "base64url").toString());
   } catch {
     return null;
   }
+}
+
+function isFreshState(data) {
+  const age = Date.now() - data.created_at;
+  return ["user", "rider"].includes(data.user_type) && Boolean(data.nonce) && age >= 0 && age <= 10 * 60 * 1000;
 }
 
 const stateCookie = { httpOnly: true, secure: true, sameSite: "lax", path: "/" };
@@ -493,12 +507,18 @@ router.get("/auth/google", limits.auth, (req, res, next) => {
       throw new HttpError(503, "Google sign-in is not configured.");
     }
 
-    const { user_type } = req.query;
+    const { user_type, client, code_challenge } = req.query;
     if (!["user", "rider"].includes(user_type)) {
       throw new HttpError(400, "Invalid user type. Use user or rider.");
     }
 
-    const { state, nonce } = signState(user_type);
+    // client=app: the Android app, which must bind the sign-in to its secret.
+    const appChallenge = client === "app" ? code_challenge : null;
+    if (client === "app" && (typeof appChallenge !== "string" || !CODE_CHALLENGE.test(appChallenge))) {
+      throw new HttpError(400, "Invalid code challenge.");
+    }
+
+    const { state, nonce } = signState(user_type, appChallenge);
     res.cookie("dwjd_oauth_state", nonce, { ...stateCookie, maxAge: 10 * 60 * 1000 });
 
     res.redirect(
@@ -523,18 +543,21 @@ const generateGoogleUsername = async (email) => {
 };
 
 router.get("/oauth2callback", async (req, res) => {
-  const fail = (code) => {
+  const { code, state, error } = req.query;
+  const statePayload = typeof state === "string" ? readState(state) : null;
+  // Sign-ins started by the Android app end in the app, the rest on the website.
+  const appChallenge = statePayload?.code_challenge || null;
+
+  const fail = (reason) => {
     res.clearCookie("dwjd_oauth_state", stateCookie);
-    return res.redirect(`${config.frontendUrl}/login?google_error=${encodeURIComponent(code)}`);
+    const target = appChallenge ? APP_RETURN_LINK : `${config.frontendUrl}/login`;
+    return res.redirect(`${target}?google_error=${encodeURIComponent(reason)}`);
   };
 
   try {
-    const { code, state, error } = req.query;
     if (error) return fail("cancelled");
     if (typeof code !== "string" || typeof state !== "string") return fail("authentication_failed");
-
-    const statePayload = verifyState(state);
-    if (!statePayload) return fail("invalid_state");
+    if (!statePayload || !isFreshState(statePayload)) return fail("invalid_state");
 
     const nonce = req.cookies?.dwjd_oauth_state;
     if (!nonce || !safeEqual(nonce, statePayload.nonce)) return fail("invalid_state");
@@ -605,9 +628,11 @@ router.get("/oauth2callback", async (req, res) => {
       code_hash: sha256(loginCode),
       user_id: user._id,
       expires_at: new Date(Date.now() + 2 * 60 * 1000),
+      code_challenge: appChallenge,
     });
 
-    return res.redirect(`${config.frontendUrl}/auth/callback?code=${encodeURIComponent(loginCode)}`);
+    const target = appChallenge ? APP_RETURN_LINK : `${config.frontendUrl}/auth/callback`;
+    return res.redirect(`${target}?code=${encodeURIComponent(loginCode)}`);
   } catch (error) {
     console.error("Google OAuth callback error:", error.message);
     return fail("authentication_failed");
@@ -618,14 +643,21 @@ router.post(
   "/auth/google/exchange",
   limits.auth,
   asyncHandler(async (req, res) => {
-    const { code } = req.body;
+    const { code, code_verifier } = req.body;
     if (typeof code !== "string" || !/^[a-f0-9]{64}$/.test(code)) {
       throw new HttpError(400, "Invalid or missing authentication code.");
     }
+    if (code_verifier !== undefined && (typeof code_verifier !== "string" || !CODE_VERIFIER.test(code_verifier))) {
+      throw new HttpError(400, "Invalid code verifier.");
+    }
 
+    // A code from an app sign-in is redeemed only together with the app's
+    // secret, so another app that catches the return link can't use it.
+    // Website codes have no challenge and are redeemed without a verifier.
     const loginCode = await OAuthLoginCode.findOneAndDelete({
       code_hash: sha256(code),
       expires_at: { $gt: new Date() },
+      code_challenge: code_verifier ? pkceChallenge(code_verifier) : null,
     });
     if (!loginCode) throw new HttpError(401, "Authentication code is invalid, expired, or already used.");
 

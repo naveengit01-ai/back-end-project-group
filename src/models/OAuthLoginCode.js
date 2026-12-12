@@ -18,6 +18,13 @@ const oauthLoginCodeSchema = new mongoose.Schema(
       type: Date,
       required: true,
     },
+
+    // Set for Android app sign-ins: the code can then only be redeemed with
+    // the matching code_verifier (PKCE, S256). Null for website sign-ins.
+    code_challenge: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: true,
