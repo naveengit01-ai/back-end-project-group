@@ -221,7 +221,10 @@ const templates = {
           ["Responsibilities", responsibilities.join(", ")],
         ])}
         <p>You will be asked to choose a new password on first login.</p>
-        ${button(`${config.adminUrl}/admin/login`, "Open admin portal", "#6d28d9")}`,
+        <p>Sign in with the <strong>DWJD Organization</strong> desktop app for Windows.${
+          config.adminAppDownloadUrl ? "" : " If you don't have it yet, ask your general manager for the installer."
+        }</p>
+        ${config.adminAppDownloadUrl ? button(config.adminAppDownloadUrl, "Download the desktop app", "#6d28d9") : ""}`,
     }),
   }),
 

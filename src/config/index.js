@@ -22,15 +22,15 @@ const config = {
   },
 
   frontendUrl: stripSlash(process.env.FRONTEND_URL || "https://www.dwjd.online"),
-  adminUrl: stripSlash(process.env.ADMIN_URL || "https://dwjd-org.vercel.app"),
+  // Admins use the DWJD Organization desktop app (no browser origin, so no CORS entry).
+  // Optional link to its installer, shown in the new-admin welcome email.
+  adminAppDownloadUrl: String(process.env.ADMIN_APP_DOWNLOAD_URL || "").trim(),
 
   cors: {
     origins: [
       "https://www.dwjd.online",
       "https://dwjd.online",
-      "https://dwjd-org.vercel.app",
       "http://localhost:5173",
-      "http://localhost:5174",
       // Android app (Capacitor WebView origin)
       "https://localhost",
       ...list(process.env.CORS_ORIGINS),
