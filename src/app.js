@@ -16,6 +16,7 @@ const paymentRoutes = require("./routes/payment.routes");
 const occasionRoutes = require("./routes/occasion.routes");
 const nearbyRoutes = require("./routes/nearby.routes");
 const aiRoutes = require("./routes/ai.routes");
+const releaseRoutes = require("./routes/release.routes");
 
 function createApp() {
   const app = express();
@@ -60,6 +61,7 @@ function createApp() {
   app.use(advertisementRoutes);
   app.use(paymentRoutes);
   app.use(occasionRoutes);
+  app.use(releaseRoutes);
 
   app.use(notFound);
   app.use(errorHandler);

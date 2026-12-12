@@ -10,8 +10,10 @@ node_modules/
 __pycache__/
 *.pyc
 
-# One-off maintenance scripts
-scripts/
+# One-off maintenance scripts. publish-android-release.js is kept: the
+# Android app's release build (project_group: npm run android:release) runs it.
+scripts/*
+!scripts/publish-android-release.js
 
 # OS / editor
 .DS_Store
