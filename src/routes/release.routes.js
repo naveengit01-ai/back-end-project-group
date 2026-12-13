@@ -18,4 +18,15 @@ router.get(
   })
 );
 
+// Newest DWJD Organization (Windows) installer, for the desktop app's
+// "Update available" banner. Public, like the Android one.
+router.get(
+  "/releases/desktop/latest",
+  asyncHandler(async (req, res) => {
+    const release = await getLatestAndroidRelease("desktop");
+    res.set("Cache-Control", "public, max-age=300");
+    res.json({ status: "ok", app: "desktop", ...(release || { version: null }) });
+  })
+);
+
 module.exports = router;

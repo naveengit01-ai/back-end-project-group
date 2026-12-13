@@ -33,6 +33,9 @@ function broadcastDonation(donation, event = "donation:update") {
   // role-specific copy (OTP, contacts) over REST when it needs it.
   emitToDonation(id, event, { donation: donationView(donation, "public") });
   emitToOps("ops:donation", { donation: donationView(donation, "admin") });
+  // Lazy require: operations.js loads the socket module.
+  const activity = require("./operations").latestDonationEvent(donation);
+  if (activity) emitToOps("ops:activity", { activity });
 
   // Keep riders' available-pickup lists live.
   if (donation.donation_status === "not_picked") {

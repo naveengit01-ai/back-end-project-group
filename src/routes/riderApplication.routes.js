@@ -6,6 +6,7 @@ const { HttpError, asyncHandler } = require("../utils/httpError");
 const { normalizeEmail, isValidEmail, normalizePhone, clampString } = require("../utils/validators");
 const { uploadPublicFile } = require("../services/drive");
 const { trySendEmail, templates } = require("../services/email");
+const { emitActivity, activityFor } = require("../services/operations");
 const { limits } = require("../middleware/security");
 
 const router = express.Router();
@@ -82,6 +83,7 @@ router.post(
       status: "pending",
     });
 
+    emitActivity(activityFor.riderApplication(request));
     const emailSent = await trySendEmail({ to: email, ...templates.riderRequestReceived(firstName) });
 
     res.status(201).json({

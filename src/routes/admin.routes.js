@@ -20,6 +20,8 @@ const {
 } = require("../utils/validators");
 const { temporaryPassword, validatePassword } = require("../utils/security");
 const { sendEmail, templates } = require("../services/email");
+const { getAppDownloadUrl } = require("../services/androidReleases");
+const { recentActivity, pendingWork } = require("../services/operations");
 const { signAdminToken } = require("../services/tokens");
 const { safeAdmin, safeUser, donationView } = require("../services/serializers");
 const { buildCsv } = require("../services/csv");
@@ -200,6 +202,7 @@ router.post(
           password,
           role,
           responsibilities: role === "gm" ? ["All DWJD responsibilities"] : unique.map((r) => RESPONSIBILITY_NAMES[r]),
+          appUrl: await getAppDownloadUrl("desktop"),
         }),
       });
     } catch (error) {
@@ -365,11 +368,13 @@ router.get(
 // ------------------------------------------------------------------
 router.get(
   "/admin/operations/live",
-  ...gmOnly,
+  // Every signed-in admin sees the live board: it is where they watch the
+  // whole platform while online (GM-only actions stay on their own screens).
+  ...adminOnly,
   asyncHandler(async (req, res) => {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    const [active, recent, onlineRiders] = await Promise.all([
+    const [active, recent, onlineRiders, activity, pending] = await Promise.all([
       Donation.find({ donation_status: { $in: ["not_picked", "picked", "collected"] } })
         .sort({ createdAt: -1 })
         .limit(300)
@@ -384,6 +389,8 @@ router.get(
       })
         .select("first_name last_name phone rider_location")
         .lean(),
+      recentActivity(),
+      pendingWork(),
     ]);
 
     res.json({
@@ -396,6 +403,8 @@ router.get(
         phone: r.phone || "",
         location: r.rider_location,
       })),
+      activity,
+      pending,
     });
   })
 );
@@ -504,7 +513,7 @@ router.post(
       is_active: true,
     });
 
-    const emailSent = await sendEmail({ to: normalizedEmail, ...templates.riderCredentials(rider, password) })
+    const emailSent = await sendEmail({ to: normalizedEmail, ...templates.riderCredentials(rider, password, await getAppDownloadUrl("rider")) })
       .then(() => true)
       .catch(() => false);
 

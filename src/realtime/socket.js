@@ -15,7 +15,7 @@ const RIDERS_ROOM = "riders:available";
  * Realtime channels:
  *  - donation:<id>   donor, assigned rider and GM watch one donation
  *  - riders:available every approved rider sees new pickup requests instantly
- *  - ops:live         GM live operations board
+ *  - ops:live         live operations board (every signed-in admin)
  */
 function initSocket(httpServer) {
   io = new Server(httpServer, {
@@ -50,7 +50,7 @@ function initSocket(httpServer) {
     const { user, admin } = socket.data;
 
     if (user?.user_type === "rider") socket.join(RIDERS_ROOM);
-    if (admin?.isGM) socket.join(OPS_ROOM);
+    if (admin && !admin.must_change_password) socket.join(OPS_ROOM);
 
     // Join a donation's live channel after an ownership check.
     socket.on("donation:watch", async (donationId, ack) => {
@@ -64,7 +64,7 @@ function initSocket(httpServer) {
         if (!donation) return reply({ ok: false });
 
         const allowed =
-          admin?.isGM ||
+          (admin && !admin.must_change_password) ||
           (user &&
             (String(donation.donor_id) === String(user._id) ||
               donation.donor_email === user.email ||

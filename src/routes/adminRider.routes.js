@@ -9,6 +9,8 @@ const { HttpError, asyncHandler } = require("../utils/httpError");
 const { isObjectId, clampString } = require("../utils/validators");
 const { temporaryPassword } = require("../utils/security");
 const { trySendEmail, templates } = require("../services/email");
+const { getAppDownloadUrl } = require("../services/androidReleases");
+const { emitActivity, activityFor } = require("../services/operations");
 const { withResponsibility } = require("../middleware/auth");
 
 const router = express.Router();
@@ -61,6 +63,7 @@ router.patch(
       throw new HttpError(409, `This request was already reviewed (status: ${existing.status}).`);
     }
 
+    emitActivity(activityFor.riderApplication(updated));
     let emailSent = null;
     if (status === "rejected") {
       const name = `${updated.first_name || ""} ${updated.last_name || ""}`.trim() || "Applicant";
@@ -146,7 +149,8 @@ router.post(
         await session.endSession();
       }
 
-      const emailSent = await trySendEmail({ to: email, ...templates.riderConverted(converted) });
+      emitActivity(activityFor.riderApplication(updatedRequest));
+      const emailSent = await trySendEmail({ to: email, ...templates.riderConverted(converted, await getAppDownloadUrl("rider")) });
 
       return res.json({
         status: emailSent ? "existing_user_converted" : "existing_user_converted_email_failed",
@@ -193,7 +197,8 @@ router.post(
       throw new HttpError(409, "The request changed during account creation. Refresh and try again.");
     }
 
-    const emailSent = await trySendEmail({ to: email, ...templates.riderCredentials(rider, password) });
+    emitActivity(activityFor.riderApplication(updatedRequest));
+    const emailSent = await trySendEmail({ to: email, ...templates.riderCredentials(rider, password, await getAppDownloadUrl("rider")) });
 
     res.status(201).json({
       status: emailSent ? "rider_created" : "rider_created_email_failed",

@@ -23,8 +23,10 @@ const config = {
 
   frontendUrl: stripSlash(process.env.FRONTEND_URL || "https://www.dwjd.online"),
   // Admins use the DWJD Organization desktop app (no browser origin, so no CORS entry).
-  // Optional link to its installer, shown in the new-admin welcome email.
+  // Welcome emails link the newest installer / rider APK published to Drive
+  // (services/androidReleases.js). These links are used only when Drive has none.
   adminAppDownloadUrl: String(process.env.ADMIN_APP_DOWNLOAD_URL || "").trim(),
+  riderAppDownloadUrl: String(process.env.RIDER_APP_DOWNLOAD_URL || "").trim(),
 
   cors: {
     origins: [

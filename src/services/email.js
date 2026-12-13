@@ -93,6 +93,14 @@ const infoBox = (rows) =>
        .join("")}
    </table>`;
 
+// "Install DWJD Rider" block for rider welcome emails.
+const riderAppSteps = (appUrl) =>
+  appUrl
+    ? `<p><strong>Install the DWJD Rider app</strong> on your Android phone:</p>
+       ${button(appUrl, "Download DWJD Rider (Android)", "#2563eb")}
+       <p style="font-size:13px;color:#64748b;">Open the downloaded file and allow "Install unknown apps" for your browser if Android asks.</p>`
+    : `<p>Install the <strong>DWJD Rider</strong> Android app (ask the DWJD team for the download link if you don't have it).</p>`;
+
 const templates = {
   signupOtp: (otp) => ({
     subject: "Your DWJD verification code",
@@ -112,60 +120,46 @@ const templates = {
     }),
   }),
 
-  donationCreated: (donation, otp) => ({
-    subject: "Your DWJD donation request is live",
-    html: layout({
-      title: "Thank you for donating! 💚",
-      preheader: `Pickup code ${otp}`,
-      body: `<p>Hello ${escapeHtml(donation.donor_name)},</p>
-        <p>Your donation request is live. We are finding a nearby rider for you.</p>
+  // The only email a donor gets about a donation: once the rider has handed
+  // it over at the orphanage / old-age home, with the delivery photo. (The
+  // pickup code and live progress are shown in the app, not emailed.)
+  donationDelivered: (donation) => {
+    const name = donation.donor_name || "friend";
+    const place = donation.delivery_destination?.name;
+    const photo = donation.delivery_proof?.photo_url;
+    const deliveredAt = donation.delivered_at || donation.delivery_proof?.captured_at || new Date();
+    return {
+      subject: `Thank you, ${name}! Your donation reached ${place || "someone in need"} 💚`,
+      html: layout({
+        title: "Your kindness has been delivered 🎉",
+        preheader: place ? `Delivered to ${place}. Thank you for sharing!` : "Delivered. Thank you for sharing!",
+        body: `<p>Dear ${escapeHtml(name)},</p>
+        <p>Warm greetings from the DWJD family! 🙏</p>
+        <p>Your donation <strong>${escapeHtml(donation.item_name)}</strong> has been delivered${
+          place ? ` to <strong>${escapeHtml(place)}</strong>` : ""
+        } by our rider${donation.rider_name ? ` <strong>${escapeHtml(donation.rider_name)}</strong>` : ""}.
+        Because of you, someone there has a little more today.</p>
+        ${
+          photo
+            ? `<p style="margin:22px 0 8px;font-weight:700;color:#0f172a;">📸 The moment it was handed over</p>
+               <p style="margin:0 0 6px;"><img src="${escapeHtml(photo)}" alt="Photo of your donation being delivered" style="display:block;width:100%;max-width:516px;border-radius:14px;border:1px solid #e2e8f0" /></p>
+               <p style="margin:0 0 18px;font-size:12px;color:#64748b;">Photo taken by the rider at the destination and GPS-verified by DWJD.</p>`
+            : ""
+        }
         ${infoBox([
-          ["Item", donation.item_name],
-          ["Quantity", String(donation.quantity)],
-          ["Pickup", donation.pickup_location],
+          ["Item", `${donation.item_name} × ${donation.quantity}`],
+          ...(place ? [["Delivered to", place]] : []),
+          ["Delivered on", new Date(deliveredAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" })],
         ])}
-        <p>Share this <strong>pickup code</strong> with the rider only when they arrive:</p>
-        ${otpBlock(otp)}
-        ${button(`${config.frontendUrl}/afterlogin/donate/track/${donation._id}`, "Track live")}`,
-    }),
-  }),
-
-  donationAccepted: (donation) => ({
-    subject: "A rider is on the way 🛵",
-    html: layout({
-      title: "Rider assigned",
-      body: `<p>Good news! <strong>${escapeHtml(donation.rider_name || "A DWJD rider")}</strong> accepted your donation and is heading to your pickup location.</p>
-        ${button(`${config.frontendUrl}/afterlogin/donate/track/${donation._id}`, "Track rider live")}`,
-    }),
-  }),
-
-  donationDelivered: (donation) => ({
-    subject: "Your donation was delivered 🎉",
-    html: layout({
-      title: "Delivered successfully",
-      body: `<p>Hello ${escapeHtml(donation.donor_name)},</p><p>Your donation <strong>${escapeHtml(donation.item_name)}</strong> has been delivered${
-        donation.delivery_destination?.name
-          ? ` to <strong>${escapeHtml(donation.delivery_destination.name)}</strong>`
-          : ""
-      }. Thank you for making a difference!</p>${
-        donation.delivery_proof?.photo_url
-          ? `<p><strong>Proof of delivery</strong> (GPS-verified at the destination):</p><p><img src="${escapeHtml(
-              donation.delivery_proof.photo_url
-            )}" alt="Delivery photo" style="max-width:100%;border-radius:12px" /></p>`
-          : ""
-      }`,
-    }),
-  }),
-
-  donationReported: (donation) => ({
-    subject: "Your donation pickup was cancelled",
-    html: layout({
-      title: "Pickup cancelled by the rider",
-      body: `<p>Hello ${escapeHtml(donation.donor_name)},</p><p>The rider could not accept <strong>${escapeHtml(
-        donation.item_name
-      )}</strong> at pickup.</p><p><strong>Reason:</strong> ${escapeHtml(donation.cancel_reason || "Not specified")}</p><p>Please make sure items are fresh, packed and ready before donating again. Riders will see this note on your next donation.</p>`,
-    }),
-  }),
+        <div style="margin:22px 0;padding:18px 20px;background:#f0fdf4;border-radius:14px;border:1px solid #bbf7d0;color:#166534;">
+          <strong>"No one has ever become poor by giving."</strong><br/>
+          Thank you for choosing to share instead of waste. May the smiles you created today come back to you many times over. 💚
+        </div>
+        <p>With gratitude,<br/><strong>Team DWJD</strong><br/><span style="font-size:13px;color:#64748b;">Don't Waste, Just Donate</span></p>
+        ${button(`${config.frontendUrl}/afterlogin/donate/request`, "See your donations")}`,
+      }),
+    };
+  },
 
   riderRequestReceived: (firstName) => ({
     subject: "Your DWJD rider application was received",
@@ -186,29 +180,31 @@ const templates = {
     }),
   }),
 
-  riderConverted: (user) => ({
-    subject: "Your DWJD account is now a Rider account",
+  riderConverted: (user, appUrl = "") => ({
+    subject: "Your DWJD account is now a Rider account 🛵",
     html: layout({
       title: "Welcome to the rider team 🛵",
       body: `<p>Hello ${escapeHtml(user.first_name)},</p><p>Your rider application was approved and your existing account has been upgraded.</p>
         ${infoBox([["Username", user.username], ["Account type", "Rider"]])}
-        <p>Open the <strong>DWJD Rider</strong> app and sign in with your existing password or Google sign-in.
+        ${riderAppSteps(appUrl)}
+        <p>Sign in to <strong>DWJD Rider</strong> with your existing password or Google sign-in.
         From now on this account signs in to the DWJD Rider app only.</p>`,
     }),
   }),
 
-  riderCredentials: (rider, password) => ({
-    subject: "Welcome to DWJD - your rider account",
+  riderCredentials: (rider, password, appUrl = "") => ({
+    subject: "Welcome to DWJD - your rider account 🛵",
     html: layout({
       title: "Your rider account is ready",
-      body: `<p>Hello ${escapeHtml(rider.first_name)},</p><p>Your DWJD rider account has been created.</p>
+      body: `<p>Hello ${escapeHtml(rider.first_name)},</p><p>Congratulations! Your DWJD rider account has been created.</p>
         ${infoBox([["Email", rider.email], ["Temporary password", password]])}
-        <p>Open the <strong>DWJD Rider</strong> app and sign in with this email and password. Then choose your own
+        ${riderAppSteps(appUrl)}
+        <p>Sign in to <strong>DWJD Rider</strong> with this email and password. Then choose your own
         password with "Forgot password" on the sign-in screen.</p>`,
     }),
   }),
 
-  adminCredentials: ({ firstName, username, password, role, responsibilities }) => ({
+  adminCredentials: ({ firstName, username, password, role, responsibilities, appUrl = "" }) => ({
     subject: "Your DWJD admin account",
     html: layout({
       title: "Welcome to DWJD Administration",
@@ -220,11 +216,11 @@ const templates = {
           ["Role", role.toUpperCase()],
           ["Responsibilities", responsibilities.join(", ")],
         ])}
-        <p>You will be asked to choose a new password on first login.</p>
-        <p>Sign in with the <strong>DWJD Organization</strong> desktop app for Windows.${
-          config.adminAppDownloadUrl ? "" : " If you don't have it yet, ask your general manager for the installer."
-        }</p>
-        ${config.adminAppDownloadUrl ? button(config.adminAppDownloadUrl, "Download the desktop app", "#6d28d9") : ""}`,
+        <p><strong>1. Install the app.</strong> DWJD administration works only in the <strong>DWJD Organization</strong>
+        desktop app for Windows 10/11.${appUrl ? "" : " Ask your general manager for the installer."}</p>
+        ${appUrl ? button(appUrl, "Download DWJD Organization for Windows", "#6d28d9") : ""}
+        ${appUrl ? `<p style="font-size:13px;color:#64748b;">Run the downloaded Setup file. If Windows SmartScreen appears, choose "More info" → "Run anyway".</p>` : ""}
+        <p><strong>2. Sign in</strong> with the username and temporary password above. You will be asked to choose a new password on first login.</p>`,
     }),
   }),
 

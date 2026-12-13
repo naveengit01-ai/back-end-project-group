@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Publishes a signed Android APK of DWJD or DWJD Rider to Google Drive. The
-// apps' "Update available" message finds it there through
-// GET /releases/android/latest (?app=rider for DWJD Rider).
+// Publishes a signed Android APK of DWJD or DWJD Rider, or the DWJD
+// Organization Windows installer, to Google Drive. The apps' "Update
+// available" message finds it there through GET /releases/android/latest
+// (?app=rider for DWJD Rider) or GET /releases/desktop/latest, and welcome
+// emails link it.
 //
-//   node scripts/publish-android-release.js <path-to-apk> <version> [user|rider]
+//   node scripts/publish-android-release.js <path-to-apk-or-exe> <version> [user|rider|desktop]
 //
-// The app is "user" (DWJD) unless you say rider. Normally run for you by
+// The app is "user" (DWJD) unless you say rider or desktop. Normally run for you by
 // project_group's build: npm run android:release
 //
 // Uses the Drive account in .env (GOOGLE_OAUTH_CLIENT_ID/SECRET and
@@ -19,11 +21,12 @@ const fs = require("fs");
 const { drive } = require("../src/config/google");
 const { RELEASE_TAG, APPS, appOf, parseVersion, downloadUrl } = require("../src/services/androidReleases");
 
-const APP_FILE_NAMES = { user: "DWJD", rider: "DWJD-Rider" };
+const APP_FILE_NAMES = { user: "DWJD", rider: "DWJD-Rider", desktop: "DWJD-Organization-Setup" };
+const APP_EXTENSIONS = { user: "apk", rider: "apk", desktop: "exe" };
 
 const FOLDER_NAME = "DWJD Android releases";
 const FOLDER_TAG = "dwjdAndroidReleases";
-const APK_MIME = "application/vnd.android.package-archive";
+const MIME_TYPES = { apk: "application/vnd.android.package-archive", exe: "application/vnd.microsoft.portable-executable" };
 
 async function releasesFolder() {
   const { data } = await drive.files.list({
@@ -46,19 +49,20 @@ async function releasesFolder() {
 async function main() {
   const [apkPath, version, app = "user"] = process.argv.slice(2);
   if (!apkPath || !version) {
-    throw new Error("Usage: node scripts/publish-android-release.js <path-to-apk> <version> [user|rider]");
+    throw new Error("Usage: node scripts/publish-android-release.js <path-to-apk-or-exe> <version> [user|rider|desktop]");
   }
   if (!parseVersion(version)) throw new Error(`Version must look like 1.2.3, not "${version}".`);
-  if (!APPS.includes(app)) throw new Error(`The app must be user or rider, not "${app}".`);
-  if (!fs.existsSync(apkPath)) throw new Error(`No APK at ${apkPath}.`);
+  if (!APPS.includes(app)) throw new Error(`The app must be user, rider or desktop, not "${app}".`);
+  if (!fs.existsSync(apkPath)) throw new Error(`No file at ${apkPath}.`);
   if (!process.env.GOOGLE_OAUTH_REFRESH_TOKEN) {
     throw new Error("No Drive account: GOOGLE_OAUTH_REFRESH_TOKEN is missing from .env.");
   }
 
   const folderId = await releasesFolder();
-  const name = `${APP_FILE_NAMES[app]}-${version}.apk`;
+  const extension = APP_EXTENSIONS[app];
+  const name = `${APP_FILE_NAMES[app]}-${version}.${extension}`;
   const appProperties = { [RELEASE_TAG]: "1", version, app };
-  const media = () => ({ mimeType: APK_MIME, body: fs.createReadStream(apkPath) });
+  const media = () => ({ mimeType: MIME_TYPES[extension], body: fs.createReadStream(apkPath) });
 
   const { data: existing } = await drive.files.list({
     q:
@@ -74,7 +78,7 @@ async function main() {
     await drive.files.update({ fileId, requestBody: { name, appProperties }, media: media(), fields: "id" });
   } else {
     const { data } = await drive.files.create({
-      requestBody: { name, mimeType: APK_MIME, parents: [folderId], appProperties },
+      requestBody: { name, mimeType: MIME_TYPES[extension], parents: [folderId], appProperties },
       media: media(),
       fields: "id",
     });
@@ -85,7 +89,7 @@ async function main() {
 
   const { data: file } = await drive.files.get({ fileId, fields: "size" });
   if (Number(file.size) !== fs.statSync(apkPath).size) {
-    throw new Error(`Drive has ${file.size} bytes for ${name}, but the APK is ${fs.statSync(apkPath).size} bytes.`);
+    throw new Error(`Drive has ${file.size} bytes for ${name}, but the file is ${fs.statSync(apkPath).size} bytes.`);
   }
 
   console.log(`Published ${name} (${sameRelease ? "replaced" : "new"}) in "${FOLDER_NAME}".`);

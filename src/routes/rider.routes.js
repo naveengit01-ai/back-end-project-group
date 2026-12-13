@@ -119,7 +119,6 @@ router.post(
       throw new HttpError(409, "Another rider already accepted this pickup.", { status: "already_taken" });
     }
 
-    trySendEmail({ to: donation.donor_email, ...templates.donationAccepted(donation) });
     broadcastDonation(donation);
 
     res.json({ status: "pickup_locked", message: "Pickup accepted. Head to the donor.", donation: donationView(donation, "rider") });
@@ -490,7 +489,6 @@ router.post(
       });
     }
 
-    trySendEmail({ to: donation.donor_email, ...templates.donationReported(donation) });
     broadcastDonation(donation);
 
     res.json({ status: "pickup_reported", message: "Thanks for reporting. The donation was cancelled.", donation: donationView(donation, "rider") });

@@ -9,6 +9,7 @@ const { safeEqual, sha256, randomToken } = require("../utils/security");
 const { uploadPublicFile, deleteFile } = require("../services/drive");
 const { encryptWishToken } = require("../services/wishToken");
 const { requireUser, gmOnly } = require("../middleware/auth");
+const { emitActivity, activityFor } = require("../services/operations");
 const { occasionMediaUpload, verifySignatures } = require("../middleware/upload");
 
 const router = express.Router();
@@ -187,6 +188,7 @@ router.post(
     donation.razorpaySignature = razorpay_signature;
     donation.paidAt = payment.created_at ? new Date(payment.created_at * 1000) : new Date();
     await donation.save();
+    emitActivity(activityFor.wish(donation));
 
     res.json({ status: "success", message: "Payment verified. Your request is awaiting review.", donation: summary(donation) });
   })
@@ -299,6 +301,7 @@ router.patch(
       { returnDocument: "after", runValidators: true }
     );
     if (!donation) throw new HttpError(409, "This donation was already reviewed or its time has passed.");
+    emitActivity(activityFor.wish(donation));
 
     res.json({
       status: "success",
@@ -348,6 +351,7 @@ router.patch(
       refundError: refund.status === "processed" ? "" : `Refund status: ${refund.status}`,
     });
     await donation.save();
+    emitActivity(activityFor.wish(donation));
 
     res.json({
       status: "success",

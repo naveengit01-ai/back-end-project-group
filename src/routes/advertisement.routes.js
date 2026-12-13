@@ -10,6 +10,7 @@ const { cleanupExpiredPromotionMedia } = require("../jobs/promotionCleanup");
 const { withResponsibility } = require("../middleware/auth");
 const { promotionUpload, verifySignatures } = require("../middleware/upload");
 const { limits } = require("../middleware/security");
+const { emitActivity, activityFor } = require("../services/operations");
 
 const router = express.Router();
 const promotionManagers = withResponsibility("create_promotion");
@@ -136,6 +137,7 @@ router.post(
         media_cleanup_status: "pending",
       });
 
+      emitActivity(activityFor.promotion(advertisement));
       const emailSent = await trySendEmail({ to: email, ...templates.promotionReceived(b.contact_person, b.title) });
 
       res.status(201).json({
@@ -221,6 +223,7 @@ router.patch(
       payment_status: "pending",
     });
     await ad.save();
+    emitActivity(activityFor.promotion(ad));
 
     res.json({ status: "success", message: "Promotion approved. Generate a payment link next.", advertisement: ad });
   })
@@ -239,6 +242,7 @@ router.patch(
 
     Object.assign(ad, { status: "rejected", rejection_reason: reason, reviewed_at: new Date(), reviewed_by: req.admin.id, is_active: false });
     await ad.save();
+    emitActivity(activityFor.promotion(ad));
 
     res.json({ status: "success", message: "Promotion rejected.", advertisement: ad });
   })

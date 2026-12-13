@@ -5,7 +5,6 @@ const { distanceKm } = require("../utils/geo");
 const { HttpError, asyncHandler } = require("../utils/httpError");
 const { isObjectId, readCoords, clampString, toNumber } = require("../utils/validators");
 const { generateOtp } = require("../utils/security");
-const { trySendEmail, templates } = require("../services/email");
 const { donationView } = require("../services/serializers");
 const {
   donorFilter,
@@ -134,7 +133,8 @@ router.post(
     donation.pushStatus("not_picked", "Donation created");
     await donation.save();
 
-    trySendEmail({ to: user.email, ...templates.donationCreated(donation, otp) });
+    // No email here: the pickup code is shown in the app. The donor gets one
+    // email, when the donation is delivered (routes/rider.routes.js).
     broadcastDonation(donation);
 
     res.status(201).json({
@@ -310,8 +310,7 @@ const resendPickupCode = asyncHandler(async (req, res) => {
   donation.otp_attempts = 0;
   await donation.save();
 
-  await trySendEmail({ to: req.user.email, ...templates.donationCreated(donation, otp) });
-  res.json({ status: "otp_resent", message: "A new pickup code was sent to your email.", pickup_otp: otp });
+  res.json({ status: "otp_resent", message: "Here is your new pickup code.", pickup_otp: otp });
 });
 
 router.post("/resend-donate-otp", limits.otp, requireUser("user"), resendPickupCode);

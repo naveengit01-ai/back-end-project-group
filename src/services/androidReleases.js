@@ -1,12 +1,14 @@
 const { drive } = require("../config/google");
+const { config } = require("../config");
 
 // Android app releases are APK files in Google Drive, uploaded by
 // scripts/publish-android-release.js. Each one carries app properties: the
 // release tag, its version and which app it is ("user" for DWJD, "rider" for
-// DWJD Rider). They're found by these tags, so no folder setting is needed.
+// DWJD Rider, "desktop" for the DWJD Organization Windows installer). They're
+// found by these tags, so no folder setting is needed.
 // Files published before the rider app existed have no app: they're DWJD.
 const RELEASE_TAG = "dwjdAndroidRelease";
-const APPS = ["user", "rider"];
+const APPS = ["user", "rider", "desktop"];
 const CACHE_MS = 5 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 
@@ -81,4 +83,22 @@ async function getLatestAndroidRelease(app = "user") {
   return cached.value[app] || null;
 }
 
-module.exports = { getLatestAndroidRelease, RELEASE_TAG, APPS, appOf, parseVersion, compareVersions, downloadUrl };
+// Where a welcome email sends people for their app: the newest release on
+// Drive, or the fallback link in the environment, or "" if there is neither.
+const FALLBACK_URLS = {
+  rider: () => config.riderAppDownloadUrl,
+  desktop: () => config.adminAppDownloadUrl,
+  user: () => "",
+};
+
+async function getAppDownloadUrl(app) {
+  try {
+    const release = await getLatestAndroidRelease(app);
+    if (release?.download_url) return release.download_url;
+  } catch (error) {
+    console.error(`Download link for ${app} failed:`, error.message);
+  }
+  return FALLBACK_URLS[app]?.() || "";
+}
+
+module.exports = { getLatestAndroidRelease, getAppDownloadUrl, RELEASE_TAG, APPS, appOf, parseVersion, compareVersions, downloadUrl };
