@@ -3,6 +3,7 @@ const cookieParser = require("cookie-parser");
 
 const { corsMiddleware, helmetMiddleware, sanitizeInput, limits } = require("./middleware/security");
 const { notFound, errorHandler } = require("./middleware/errorHandler");
+const { requireSupportedAppVersion } = require("./middleware/appVersion");
 
 const authRoutes = require("./routes/auth.routes");
 const profileRoutes = require("./routes/profile.routes");
@@ -47,6 +48,9 @@ function createApp() {
     res.json({ status: "ok", service: "dwjd-api", uptime: Math.round(process.uptime()), time: new Date().toISOString() });
   app.get("/", health);
   app.get("/health", health);
+
+  // Outdated app versions must update first (the website is never affected).
+  app.use(requireSupportedAppVersion);
 
   app.use("/ai", limits.ai, aiRoutes);
   app.use("/nearby", nearbyRoutes);

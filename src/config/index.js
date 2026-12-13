@@ -27,6 +27,9 @@ const config = {
   // (services/androidReleases.js). These links are used only when Drive has none.
   adminAppDownloadUrl: String(process.env.ADMIN_APP_DOWNLOAD_URL || "").trim(),
   riderAppDownloadUrl: String(process.env.RIDER_APP_DOWNLOAD_URL || "").trim(),
+  // Days people may keep an older app version after a newer one is published;
+  // then the apps require the update (services/androidReleases.js).
+  updateGraceDays: process.env.UPDATE_GRACE_DAYS ?? 7,
 
   cors: {
     origins: [

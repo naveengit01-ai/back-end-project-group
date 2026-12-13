@@ -26,47 +26,82 @@ const appOf = (file) => file.appProperties?.app || "user";
 const downloadUrl = (fileId) =>
   `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
 
-// The newest release of each app: { user: {...}, rider: {...} }.
-async function fetchLatestReleases() {
+// How long people may keep using an older version once a newer one is
+// published. After that the apps block themselves until they're updated
+// ("Update required"). A release published as required (appProperty
+// required=1, publish script --required) is required at once.
+const graceDays = () => {
+  const days = Number(config.updateGraceDays);
+  return Number.isFinite(days) && days >= 0 ? days : 7;
+};
+
+// Every release of each app, newest first: { user: [...], rider: [...], desktop: [...] }.
+async function fetchReleases() {
   const { data } = await drive.files.list({
     q: `appProperties has { key='${RELEASE_TAG}' and value='1' } and trashed = false`,
     fields: "files(id,size,createdTime,modifiedTime,appProperties)",
-    pageSize: 200,
+    pageSize: 500,
   });
 
-  const latest = {};
+  const releases = {};
   for (const file of data.files || []) {
     const app = appOf(file);
     const parts = parseVersion(file.appProperties?.version);
     if (!APPS.includes(app) || !parts) continue;
-    if (!latest[app] || compareVersions(parts, latest[app].parts) > 0) latest[app] = { parts, file };
-  }
-
-  const releases = {};
-  for (const [app, { parts, file }] of Object.entries(latest)) {
-    releases[app] = {
+    (releases[app] ||= []).push({
+      parts,
       version: parts.join("."),
       download_url: downloadUrl(file.id),
       size: Number(file.size) || null,
+      // The first upload of a version starts its grace period; re-uploading
+      // the same version (a fixed build) doesn't restart it.
+      created_at: file.createdTime || file.modifiedTime || null,
       published_at: file.modifiedTime || file.createdTime || null,
-    };
+      required_now: file.appProperties?.required === "1",
+    });
   }
+  for (const list of Object.values(releases)) list.sort((a, b) => compareVersions(b.parts, a.parts));
   return releases;
+}
+
+const requiredAfter = (release) =>
+  release.required_now || !release.created_at
+    ? new Date(release.created_at || 0)
+    : new Date(new Date(release.created_at).getTime() + graceDays() * 24 * 60 * 60 * 1000);
+
+// What an app needs to know: the newest release, when it becomes required,
+// and the oldest version still allowed today (required_version: the newest
+// release whose grace period is over; older apps must update to use DWJD).
+function describe(list) {
+  if (!list?.length) return null;
+  const [latest] = list;
+  const now = Date.now();
+  const required = list.find((r) => requiredAfter(r).getTime() <= now);
+  return {
+    version: latest.version,
+    download_url: latest.download_url,
+    size: latest.size,
+    published_at: latest.published_at,
+    required_after: requiredAfter(latest).toISOString(),
+    required_version: required ? required.version : null,
+    grace_days: latest.required_now ? 0 : graceDays(),
+  };
 }
 
 let cached = { until: 0, value: {} };
 let inFlight = null;
 
 /**
- * The newest published release of an app ("user" or "rider"): { version,
- * download_url, size, published_at }, or null. Cached for a few minutes; if
+ * The newest published release of an app ("user", "rider" or "desktop"):
+ * { version, download_url, size, published_at, required_after,
+ * required_version, grace_days }, or null. Cached for a few minutes; if
  * Drive can't be reached, the last good answer is kept and Drive is asked
  * again a minute later.
  */
 async function getLatestAndroidRelease(app = "user") {
   if (Date.now() >= cached.until) {
     if (!inFlight) {
-      inFlight = fetchLatestReleases()
+      inFlight = fetchReleases()
         .then((value) => {
           cached = { until: Date.now() + CACHE_MS, value };
         })
@@ -80,7 +115,7 @@ async function getLatestAndroidRelease(app = "user") {
     }
     await inFlight;
   }
-  return cached.value[app] || null;
+  return describe(cached.value[app]);
 }
 
 // Where a welcome email sends people for their app: the newest release on
@@ -101,4 +136,4 @@ async function getAppDownloadUrl(app) {
   return FALLBACK_URLS[app]?.() || "";
 }
 
-module.exports = { getLatestAndroidRelease, getAppDownloadUrl, RELEASE_TAG, APPS, appOf, parseVersion, compareVersions, downloadUrl };
+module.exports = { getLatestAndroidRelease, getAppDownloadUrl, describeReleases: describe, RELEASE_TAG, APPS, appOf, parseVersion, compareVersions, downloadUrl };

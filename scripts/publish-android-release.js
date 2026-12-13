@@ -7,7 +7,11 @@
 //
 //   node scripts/publish-android-release.js <path-to-apk-or-exe> <version> [user|rider|desktop]
 //
-// The app is "user" (DWJD) unless you say rider or desktop. Normally run for you by
+// The app is "user" (DWJD) unless you say rider or desktop.
+//
+// Installed apps must update within UPDATE_GRACE_DAYS (default 7) of a new
+// release; after that the old version stops working until it's updated.
+// Add --required for an urgent release that everyone must install at once. Normally run for you by
 // project_group's build: npm run android:release
 //
 // Uses the Drive account in .env (GOOGLE_OAUTH_CLIENT_ID/SECRET and
@@ -47,9 +51,11 @@ async function releasesFolder() {
 }
 
 async function main() {
-  const [apkPath, version, app = "user"] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const requiredNow = args.includes("--required");
+  const [apkPath, version, app = "user"] = args.filter((a) => a !== "--required");
   if (!apkPath || !version) {
-    throw new Error("Usage: node scripts/publish-android-release.js <path-to-apk-or-exe> <version> [user|rider|desktop]");
+    throw new Error("Usage: node scripts/publish-android-release.js <path-to-apk-or-exe> <version> [user|rider|desktop] [--required]");
   }
   if (!parseVersion(version)) throw new Error(`Version must look like 1.2.3, not "${version}".`);
   if (!APPS.includes(app)) throw new Error(`The app must be user, rider or desktop, not "${app}".`);
@@ -61,7 +67,7 @@ async function main() {
   const folderId = await releasesFolder();
   const extension = APP_EXTENSIONS[app];
   const name = `${APP_FILE_NAMES[app]}-${version}.${extension}`;
-  const appProperties = { [RELEASE_TAG]: "1", version, app };
+  const appProperties = { [RELEASE_TAG]: "1", version, app, required: requiredNow ? "1" : "0" };
   const media = () => ({ mimeType: MIME_TYPES[extension], body: fs.createReadStream(apkPath) });
 
   const { data: existing } = await drive.files.list({
@@ -93,6 +99,7 @@ async function main() {
   }
 
   console.log(`Published ${name} (${sameRelease ? "replaced" : "new"}) in "${FOLDER_NAME}".`);
+  console.log(requiredNow ? "Required now: older versions must update before they can be used." : "Older versions must update within the grace period (UPDATE_GRACE_DAYS, default 7 days).");
   console.log(`Download link: ${downloadUrl(fileId)}`);
   console.log(`Drive page: https://drive.google.com/file/d/${fileId}/view`);
 }

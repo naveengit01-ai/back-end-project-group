@@ -19,7 +19,8 @@ const corsMiddleware = cors({
     return callback(error);
   },
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "Accept"],
+  // X-DWJD-App(-Version): which Android app and version sent the request (middleware/appVersion.js).
+  allowedHeaders: ["Content-Type", "Authorization", "Accept", "X-DWJD-App", "X-DWJD-App-Version"],
   credentials: true,
   maxAge: 600,
 });
