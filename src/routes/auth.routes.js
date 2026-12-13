@@ -453,24 +453,33 @@ router.post(
 // GOOGLE OAUTH
 // ------------------------------------------------------------------
 
-// The Android app can't sign in with Google inside its web view (Google
-// blocks that), so it opens a browser tab and gets the result back on this
-// link, which Android hands to the app. Keep in step with the app
-// (project_group: src/lib/native.js and AndroidManifest.xml).
-const APP_RETURN_LINK = "online.dwjd.app://auth/callback";
+// The Android apps can't sign in with Google inside their web views (Google
+// blocks that), so they open a browser tab and get the result back on their
+// own link, which Android hands to that app. The app says which it is with
+// ?client=. Keep in step with the apps (project_group: src/lib/native.js and
+// custom_url_scheme in the Android strings.xml of each app).
+const APP_RETURN_LINKS = {
+  app: "online.dwjd.app://auth/callback", // DWJD (donors)
+  "rider-app": "online.dwjd.rider://auth/callback", // DWJD Rider
+};
+const appClientOf = (client) =>
+  typeof client === "string" && Object.prototype.hasOwnProperty.call(APP_RETURN_LINKS, client) ? client : null;
 // base64url(SHA-256(code_verifier)), as in RFC 7636 (PKCE, S256).
 const CODE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const CODE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 
 const pkceChallenge = (verifier) => crypto.createHash("sha256").update(verifier).digest("base64url");
 
-function signState(userType, codeChallenge) {
+function signState(userType, codeChallenge, appClient) {
   const data = {
     user_type: userType,
     nonce: crypto.randomBytes(32).toString("hex"),
     created_at: Date.now(),
   };
-  if (codeChallenge) data.code_challenge = codeChallenge;
+  if (codeChallenge) {
+    data.code_challenge = codeChallenge;
+    data.client = appClient;
+  }
 
   const payload = Buffer.from(JSON.stringify(data)).toString("base64url");
   const signature = crypto.createHmac("sha256", config.google.stateSecret).update(payload).digest("base64url");
@@ -512,13 +521,14 @@ router.get("/auth/google", limits.auth, (req, res, next) => {
       throw new HttpError(400, "Invalid user type. Use user or rider.");
     }
 
-    // client=app: the Android app, which must bind the sign-in to its secret.
-    const appChallenge = client === "app" ? code_challenge : null;
-    if (client === "app" && (typeof appChallenge !== "string" || !CODE_CHALLENGE.test(appChallenge))) {
+    // client=app or rider-app: an Android app, which must bind the sign-in to its secret.
+    const appClient = appClientOf(client);
+    const appChallenge = appClient ? code_challenge : null;
+    if (appClient && (typeof appChallenge !== "string" || !CODE_CHALLENGE.test(appChallenge))) {
       throw new HttpError(400, "Invalid code challenge.");
     }
 
-    const { state, nonce } = signState(user_type, appChallenge);
+    const { state, nonce } = signState(user_type, appChallenge, appClient);
     res.cookie("dwjd_oauth_state", nonce, { ...stateCookie, maxAge: 10 * 60 * 1000 });
 
     res.redirect(
@@ -545,12 +555,16 @@ const generateGoogleUsername = async (email) => {
 router.get("/oauth2callback", async (req, res) => {
   const { code, state, error } = req.query;
   const statePayload = typeof state === "string" ? readState(state) : null;
-  // Sign-ins started by the Android app end in the app, the rest on the website.
+  // Sign-ins started by an Android app end in that app, the rest on the website.
+  // (App sign-ins started before the rider app existed name no client: DWJD.)
   const appChallenge = statePayload?.code_challenge || null;
+  const appReturnLink = appChallenge
+    ? APP_RETURN_LINKS[appClientOf(statePayload.client) || "app"]
+    : null;
 
   const fail = (reason) => {
     res.clearCookie("dwjd_oauth_state", stateCookie);
-    const target = appChallenge ? APP_RETURN_LINK : `${config.frontendUrl}/login`;
+    const target = appReturnLink || `${config.frontendUrl}/login`;
     return res.redirect(`${target}?google_error=${encodeURIComponent(reason)}`);
   };
 
@@ -605,6 +619,11 @@ router.get("/oauth2callback", async (req, res) => {
         }
         await user.save();
       } else {
+        // Rider accounts come only from an approved application ("Apply to
+        // ride" in the DWJD Rider app). A first Google sign-in would make an
+        // unapproved rider account that could neither sign in nor apply.
+        if (requestedType === "rider") return fail("no_rider_account");
+
         user = await User.create({
           username: await generateGoogleUsername(email),
           first_name: profile.given_name || "Google",
@@ -631,7 +650,7 @@ router.get("/oauth2callback", async (req, res) => {
       code_challenge: appChallenge,
     });
 
-    const target = appChallenge ? APP_RETURN_LINK : `${config.frontendUrl}/auth/callback`;
+    const target = appReturnLink || `${config.frontendUrl}/auth/callback`;
     return res.redirect(`${target}?code=${encodeURIComponent(loginCode)}`);
   } catch (error) {
     console.error("Google OAuth callback error:", error.message);

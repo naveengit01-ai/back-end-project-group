@@ -4,14 +4,17 @@ const { getLatestAndroidRelease } = require("../services/androidReleases");
 
 const router = express.Router();
 
-// Newest Android app version, for the app's "Update available" message.
-// Public: it only says which version exists and where to download it.
+// Newest Android app version, for the apps' "Update available" message.
+// ?app=rider asks about DWJD Rider; anything else (or nothing, as DWJD 1.0.0
+// sends) means DWJD. Public: it only says which version exists and where to
+// download it.
 router.get(
   "/releases/android/latest",
   asyncHandler(async (req, res) => {
-    const release = await getLatestAndroidRelease();
+    const app = req.query.app === "rider" ? "rider" : "user";
+    const release = await getLatestAndroidRelease(app);
     res.set("Cache-Control", "public, max-age=300");
-    res.json({ status: "ok", ...(release || { version: null }) });
+    res.json({ status: "ok", app, ...(release || { version: null }) });
   })
 );
 

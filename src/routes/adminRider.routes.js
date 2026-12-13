@@ -110,9 +110,12 @@ router.post(
     const email = request.email.trim().toLowerCase();
     const existingUser = await User.findOne({ email });
 
-    // ---------- Existing donor account: upgrade it to a rider ----------
+    // ---------- Existing account: upgrade it to an approved rider ----------
+    // A donor account, or a rider account that was never approved (made by
+    // an early Google sign-in, before rider accounts needed an application).
     if (existingUser) {
-      if (existingUser.user_type !== "user") {
+      const unapprovedRider = existingUser.user_type === "rider" && existingUser.is_rider_approved !== true;
+      if (existingUser.user_type !== "user" && !unapprovedRider) {
         throw new HttpError(409, "This account cannot be converted into a rider account.");
       }
 
@@ -123,7 +126,7 @@ router.post(
       try {
         await session.withTransaction(async () => {
           converted = await User.findOneAndUpdate(
-            { _id: existingUser._id, user_type: "user" },
+            { _id: existingUser._id, user_type: existingUser.user_type, is_rider_approved: { $ne: true } },
             {
               $set: { user_type: "rider", is_rider_approved: true, profile_image: existingUser.profile_image || request.profile_image },
               $inc: { token_version: 1 },

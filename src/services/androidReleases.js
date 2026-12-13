@@ -1,9 +1,12 @@
 const { drive } = require("../config/google");
 
 // Android app releases are APK files in Google Drive, uploaded by
-// scripts/publish-android-release.js. Each one carries these app properties
-// (tag + version), so they're found without any folder setting.
+// scripts/publish-android-release.js. Each one carries app properties: the
+// release tag, its version and which app it is ("user" for DWJD, "rider" for
+// DWJD Rider). They're found by these tags, so no folder setting is needed.
+// Files published before the rider app existed have no app: they're DWJD.
 const RELEASE_TAG = "dwjdAndroidRelease";
+const APPS = ["user", "rider"];
 const CACHE_MS = 5 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
 
@@ -13,6 +16,7 @@ const parseVersion = (value) => {
   return match ? match.slice(1).map(Number) : null;
 };
 const compareVersions = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+const appOf = (file) => file.appProperties?.app || "user";
 
 // Drive's usual download link (drive.google.com/uc?export=download) stops at a
 // "can't scan this file for viruses" page for APKs. This is the address that
@@ -20,53 +24,61 @@ const compareVersions = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 const downloadUrl = (fileId) =>
   `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
 
-async function fetchLatestRelease() {
+// The newest release of each app: { user: {...}, rider: {...} }.
+async function fetchLatestReleases() {
   const { data } = await drive.files.list({
     q: `appProperties has { key='${RELEASE_TAG}' and value='1' } and trashed = false`,
     fields: "files(id,size,createdTime,modifiedTime,appProperties)",
     pageSize: 200,
   });
 
-  let latest = null;
+  const latest = {};
   for (const file of data.files || []) {
+    const app = appOf(file);
     const parts = parseVersion(file.appProperties?.version);
-    if (parts && (!latest || compareVersions(parts, latest.parts) > 0)) latest = { parts, file };
+    if (!APPS.includes(app) || !parts) continue;
+    if (!latest[app] || compareVersions(parts, latest[app].parts) > 0) latest[app] = { parts, file };
   }
-  if (!latest) return null;
 
-  return {
-    version: latest.parts.join("."),
-    download_url: downloadUrl(latest.file.id),
-    size: Number(latest.file.size) || null,
-    published_at: latest.file.modifiedTime || latest.file.createdTime || null,
-  };
+  const releases = {};
+  for (const [app, { parts, file }] of Object.entries(latest)) {
+    releases[app] = {
+      version: parts.join("."),
+      download_url: downloadUrl(file.id),
+      size: Number(file.size) || null,
+      published_at: file.modifiedTime || file.createdTime || null,
+    };
+  }
+  return releases;
 }
 
-let cached = { until: 0, value: null };
+let cached = { until: 0, value: {} };
 let inFlight = null;
 
 /**
- * The newest published Android release ({ version, download_url, size,
- * published_at }) or null. Cached for a few minutes; if Drive can't be
- * reached, the last good answer is kept and Drive is asked again a minute later.
+ * The newest published release of an app ("user" or "rider"): { version,
+ * download_url, size, published_at }, or null. Cached for a few minutes; if
+ * Drive can't be reached, the last good answer is kept and Drive is asked
+ * again a minute later.
  */
-async function getLatestAndroidRelease() {
-  if (Date.now() < cached.until) return cached.value;
-  if (!inFlight) {
-    inFlight = fetchLatestRelease()
-      .then((value) => {
-        cached = { until: Date.now() + CACHE_MS, value };
-      })
-      .catch((error) => {
-        console.error("Android release lookup failed:", error.message);
-        cached = { until: Date.now() + RETRY_MS, value: cached.value };
-      })
-      .finally(() => {
-        inFlight = null;
-      });
+async function getLatestAndroidRelease(app = "user") {
+  if (Date.now() >= cached.until) {
+    if (!inFlight) {
+      inFlight = fetchLatestReleases()
+        .then((value) => {
+          cached = { until: Date.now() + CACHE_MS, value };
+        })
+        .catch((error) => {
+          console.error("Android release lookup failed:", error.message);
+          cached = { until: Date.now() + RETRY_MS, value: cached.value };
+        })
+        .finally(() => {
+          inFlight = null;
+        });
+    }
+    await inFlight;
   }
-  await inFlight;
-  return cached.value;
+  return cached.value[app] || null;
 }
 
-module.exports = { getLatestAndroidRelease, RELEASE_TAG, parseVersion, compareVersions, downloadUrl };
+module.exports = { getLatestAndroidRelease, RELEASE_TAG, APPS, appOf, parseVersion, compareVersions, downloadUrl };

@@ -12,7 +12,8 @@ const router = express.Router();
 const OPEN_STATUSES = ["pending", "under_review", "approved"];
 
 async function assertEligible(email) {
-  if (await User.exists({ email, user_type: "rider" })) {
+  // An unapproved rider account (from an early Google sign-in) may still apply.
+  if (await User.exists({ email, user_type: "rider", is_rider_approved: true })) {
     throw new HttpError(409, "A rider account already exists for this email.", { status: "rider_already_exists" });
   }
   if (await BecomeRider.exists({ email, status: { $in: OPEN_STATUSES } })) {

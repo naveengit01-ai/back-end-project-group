@@ -192,8 +192,8 @@ const templates = {
       title: "Welcome to the rider team 🛵",
       body: `<p>Hello ${escapeHtml(user.first_name)},</p><p>Your rider application was approved and your existing account has been upgraded.</p>
         ${infoBox([["Username", user.username], ["Account type", "Rider"]])}
-        <p>Log in with <strong>Rider Login</strong> using your existing password or Google sign-in.</p>
-        ${button(`${config.frontendUrl}/login`, "Open rider login")}`,
+        <p>Open the <strong>DWJD Rider</strong> app and sign in with your existing password or Google sign-in.
+        From now on this account signs in to the DWJD Rider app only.</p>`,
     }),
   }),
 
@@ -203,8 +203,8 @@ const templates = {
       title: "Your rider account is ready",
       body: `<p>Hello ${escapeHtml(rider.first_name)},</p><p>Your DWJD rider account has been created.</p>
         ${infoBox([["Email", rider.email], ["Temporary password", password]])}
-        <p>Log in with <strong>Rider Login</strong> and change this password using "Forgot password".</p>
-        ${button(`${config.frontendUrl}/login`, "Log in")}`,
+        <p>Open the <strong>DWJD Rider</strong> app and sign in with this email and password. Then choose your own
+        password with "Forgot password" on the sign-in screen.</p>`,
     }),
   }),
 
