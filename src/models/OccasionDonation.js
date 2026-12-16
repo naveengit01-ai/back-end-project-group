@@ -118,6 +118,15 @@ const occasionDonationSchema = new mongoose.Schema(
       default: "",
     },
 
+    // Background tune on the wishes page. "auto" = the occasion's default
+    // tune, "none" = silent. Tunes are original and synthesised in the
+    // browser (project_group/src/lib/wishMusic.js): keep the ids in sync.
+    wishMusic: {
+      type: String,
+      enum: ["auto", "party", "romantic", "anthem", "lullaby", "warm", "calm", "none"],
+      default: "auto",
+    },
+
     amount: {
       type: Number,
       required: true,

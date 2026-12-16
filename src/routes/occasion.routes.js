@@ -17,6 +17,7 @@ const BASE = "/api/occasion-donations";
 const donor = requireUser("user", "rider");
 
 const OCCASIONS = OccasionDonation.schema.path("occasionType").enumValues;
+const WISH_MUSIC = OccasionDonation.schema.path("wishMusic").enumValues;
 
 function scheduledAtFrom(date, time) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(time || "")) return null;
@@ -94,6 +95,7 @@ router.post(
       recipientContactConsent: true,
       dedicationName: clampString(b.dedicationName, 100),
       donorMessage: clampString(b.donorMessage, 1000),
+      wishMusic: WISH_MUSIC.includes(b.wishMusic) ? b.wishMusic : "auto",
       amount,
       currency: "INR",
       media: [],
@@ -402,6 +404,7 @@ router.get(
         ...base,
         dedicationName: donation.dedicationName,
         donorMessage: donation.donorMessage,
+        wishMusic: donation.wishMusic || "auto",
         media: (donation.media || []).map((m) => ({ url: m.url, name: m.name, mimeType: m.mimeType, resourceType: m.resourceType })),
       },
     });
