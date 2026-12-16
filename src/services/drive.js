@@ -9,6 +9,12 @@ const EXTENSIONS = {
   "video/mp4": "mp4",
   "video/webm": "webm",
   "video/quicktime": "mov",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/aac": "aac",
+  "audio/ogg": "ogg",
+  "audio/wav": "wav",
+  "audio/webm": "weba",
 };
 
 const viewUrl = (fileId) =>
@@ -54,7 +60,7 @@ async function uploadPublicFile(file, { folderId, prefix = "file" }) {
     name: file.originalname || name,
     mimeType: file.mimetype,
     size: file.size,
-    resourceType: file.mimetype.startsWith("video/") ? "video" : "image",
+    resourceType: file.mimetype.startsWith("video/") ? "video" : file.mimetype.startsWith("audio/") ? "audio" : "image",
   };
 }
 
@@ -114,8 +120,21 @@ function toThumbnailUrl(url, size = "w400") {
     : url || "";
 }
 
+/**
+ * Streams a Drive file's bytes (optionally one byte range) for re-serving,
+ * e.g. a wish's song to an <audio> element. Resolves to the axios response:
+ * { status, headers, data: Readable }.
+ */
+function streamFile(fileId, range) {
+  return drive.files.get(
+    { fileId, alt: "media" },
+    { responseType: "stream", headers: range ? { Range: range } : {} }
+  );
+}
+
 module.exports = {
   uploadPublicFile,
+  streamFile,
   deleteFile,
   deleteFileInFolder,
   extractFileId,

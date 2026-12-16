@@ -6,11 +6,11 @@ const { assertPaymentsEnabled } = require("../config/razorpay");
 const { HttpError, asyncHandler } = require("../utils/httpError");
 const { isObjectId, normalizeEmail, isValidEmail, clampString, toNumber } = require("../utils/validators");
 const { safeEqual, sha256, randomToken } = require("../utils/security");
-const { uploadPublicFile, deleteFile } = require("../services/drive");
+const { uploadPublicFile, deleteFile, streamFile } = require("../services/drive");
 const { encryptWishToken } = require("../services/wishToken");
 const { requireUser, gmOnly } = require("../middleware/auth");
 const { emitActivity, activityFor } = require("../services/operations");
-const { occasionMediaUpload, verifySignatures } = require("../middleware/upload");
+const { occasionMediaUpload, MAX_MUSIC_SIZE, verifySignatures } = require("../middleware/upload");
 
 const router = express.Router();
 const BASE = "/api/occasion-donations";
@@ -33,6 +33,8 @@ const summary = (d) => ({
   paymentStatus: d.paymentStatus,
   adminStatus: d.adminStatus,
   media: d.media,
+  wishMusic: d.wishMusic,
+  wishAudio: d.wishAudio ? { name: d.wishAudio.name, mimeType: d.wishAudio.mimeType, size: d.wishAudio.size } : null,
 });
 
 async function loadOwn(req) {
@@ -95,7 +97,8 @@ router.post(
       recipientContactConsent: true,
       dedicationName: clampString(b.dedicationName, 100),
       donorMessage: clampString(b.donorMessage, 1000),
-      wishMusic: WISH_MUSIC.includes(b.wishMusic) ? b.wishMusic : "auto",
+      // "custom" is set only once the donor's song is actually uploaded.
+      wishMusic: WISH_MUSIC.includes(b.wishMusic) && b.wishMusic !== "custom" ? b.wishMusic : "auto",
       amount,
       currency: "INR",
       media: [],
@@ -199,7 +202,10 @@ router.post(
 router.post(
   `${BASE}/:id/upload-media`,
   donor,
-  occasionMediaUpload.array("media", 5),
+  occasionMediaUpload.fields([
+    { name: "media", maxCount: 5 },
+    { name: "music", maxCount: 1 },
+  ]),
   verifySignatures,
   asyncHandler(async (req, res) => {
     const donation = await loadOwn(req);
@@ -207,15 +213,22 @@ router.post(
     if (donation.paymentStatus !== "paid" || !donation.razorpayPaymentId) {
       throw new HttpError(403, "Please complete payment before uploading media.", { status: "payment_required" });
     }
-    if (donation.media?.length) throw new HttpError(409, "Media has already been uploaded for this donation.", { media: donation.media });
+    if (donation.media?.length || donation.wishAudio) {
+      throw new HttpError(409, "Media has already been uploaded for this donation.", { media: donation.media });
+    }
 
-    const files = req.files || [];
-    if (!files.length) throw new HttpError(400, "Please select at least one media file.");
+    const files = req.files?.media || [];
+    const music = req.files?.music?.[0] || null;
+    if (!files.length && !music) throw new HttpError(400, "Please select at least one photo, video or song.");
     if (files.reduce((sum, f) => sum + f.size, 0) > 100 * 1024 * 1024) {
       throw new HttpError(413, "Total media size must not exceed 100 MB.");
     }
+    if (music && music.size > MAX_MUSIC_SIZE) {
+      throw new HttpError(413, "The song must be 15 MB or smaller.");
+    }
 
     const uploaded = [];
+    let song = null;
     try {
       for (const file of files) {
         const media = await uploadPublicFile(file, {
@@ -224,10 +237,19 @@ router.post(
         });
         uploaded.push({ ...media, driveFileId: media.fileId });
       }
+      if (music) {
+        const stored = await uploadPublicFile(music, {
+          folderId: config.google.folders.occasionDonations,
+          prefix: `song_${donation.recipientName}`,
+        });
+        song = { driveFileId: stored.fileId, url: stored.url, name: stored.name, mimeType: stored.mimeType, size: stored.size };
+        donation.wishAudio = song;
+        donation.wishMusic = "custom";
+      }
       donation.media = uploaded;
       await donation.save();
     } catch (error) {
-      await Promise.all(uploaded.map((m) => deleteFile(m.driveFileId)));
+      await Promise.all([...uploaded.map((m) => m.driveFileId), ...(song ? [song.driveFileId] : [])].map((id) => deleteFile(id)));
       throw error;
     }
 
@@ -367,22 +389,31 @@ router.patch(
 // ------------------------------------------------------------------
 // Public wishes page
 // ------------------------------------------------------------------
+/**
+ * Finds the approved, paid, unexpired wish for a public token.
+ * Returns { donation } or { error: [httpStatus, body] }.
+ */
+async function findPublicWish(token) {
+  const invalid = [404, { ok: false, status: "error", message: "This wishes link is invalid or unavailable." }];
+  if (!/^[a-f0-9]{64}$/i.test(token || "")) return { error: invalid };
+
+  const donation = await OccasionDonation.findOne({ wishAccessTokenHash: sha256(token) }).lean();
+  if (!donation || donation.adminStatus !== "approved" || donation.paymentStatus !== "paid") return { error: invalid };
+
+  if (["disabled", "expired"].includes(donation.wishPageStatus) || (donation.wishPageExpiresAt && new Date() >= donation.wishPageExpiresAt)) {
+    return { error: [410, { ok: false, status: "expired", message: "This wishes page is no longer available." }] };
+  }
+  return { donation };
+}
+
 router.get(
   `${BASE}/public/wishes/:token`,
   asyncHandler(async (req, res) => {
     const { token } = req.params;
-    const invalid = () => res.status(404).json({ ok: false, status: "error", message: "This wishes link is invalid or unavailable." });
-
-    if (!/^[a-f0-9]{64}$/i.test(token)) return invalid();
-
-    const donation = await OccasionDonation.findOne({ wishAccessTokenHash: sha256(token) }).lean();
-    if (!donation || donation.adminStatus !== "approved" || donation.paymentStatus !== "paid") return invalid();
+    const { donation, error } = await findPublicWish(token);
+    if (error) return res.status(error[0]).json(error[1]);
 
     const now = new Date();
-    if (["disabled", "expired"].includes(donation.wishPageStatus) || (donation.wishPageExpiresAt && now >= donation.wishPageExpiresAt)) {
-      return res.status(410).json({ ok: false, status: "expired", message: "This wishes page is no longer available." });
-    }
-
     const base = {
       recipientName: donation.recipientName,
       occasionType: donation.occasionType,
@@ -397,6 +428,8 @@ router.get(
       { $set: { wishPageStatus: "published", wishPagePublishedAt: now } }
     );
 
+    const song = donation.wishMusic === "custom" && donation.wishAudio?.driveFileId ? donation.wishAudio : null;
+
     res.json({
       ok: true,
       status: "published",
@@ -404,10 +437,59 @@ router.get(
         ...base,
         dedicationName: donation.dedicationName,
         donorMessage: donation.donorMessage,
-        wishMusic: donation.wishMusic || "auto",
+        // A "custom" wish without a stored song falls back to the occasion's tune.
+        wishMusic: donation.wishMusic === "custom" && !song ? "auto" : donation.wishMusic || "auto",
+        wishAudio: song
+          ? {
+              // Served through this API so the page never depends on Drive hot-linking.
+              url: `${BASE}/public/wishes/${token}/music`,
+              driveFileId: song.driveFileId,
+              mimeType: song.mimeType,
+            }
+          : null,
         media: (donation.media || []).map((m) => ({ url: m.url, name: m.name, mimeType: m.mimeType, resourceType: m.resourceType })),
       },
     });
+  })
+);
+
+// The donor's own song, streamed from Drive (byte ranges pass through so
+// the player can seek and loop).
+router.get(
+  `${BASE}/public/wishes/:token/music`,
+  asyncHandler(async (req, res) => {
+    const { donation, error } = await findPublicWish(req.params.token);
+    if (error) return res.status(error[0]).json(error[1]);
+    if (new Date() < donation.scheduledAt) return res.status(403).json({ ok: false, status: "locked", message: "This wish isn't open yet." });
+
+    const song = donation.wishMusic === "custom" ? donation.wishAudio : null;
+    if (!song?.driveFileId) return res.status(404).json({ ok: false, status: "error", message: "This wish has no song." });
+
+    const range = /^bytes=\d*-\d*$/.test(req.headers.range || "") ? req.headers.range : undefined;
+    let upstream;
+    try {
+      upstream = await streamFile(song.driveFileId, range);
+    } catch (err) {
+      const status = err?.response?.status === 416 ? 416 : 502;
+      return res.status(status).json({ ok: false, status: "error", message: "The song could not be loaded." });
+    }
+
+    res.status(upstream.status === 206 ? 206 : 200);
+    res.set({
+      "Content-Type": song.mimeType,
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "private, max-age=3600",
+    });
+    // gaxios may hand back a fetch Headers object or a plain object.
+    const upstreamHeader = (name) => upstream.headers?.get?.(name) ?? upstream.headers?.[name];
+    for (const header of ["content-length", "content-range"]) {
+      const value = upstreamHeader(header);
+      if (value) res.set(header, value);
+    }
+
+    upstream.data.on("error", () => res.destroy());
+    req.on("close", () => upstream.data.destroy?.());
+    upstream.data.pipe(res);
   })
 );
 

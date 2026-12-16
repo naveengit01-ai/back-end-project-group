@@ -119,12 +119,29 @@ const occasionDonationSchema = new mongoose.Schema(
     },
 
     // Background tune on the wishes page. "auto" = the occasion's default
-    // tune, "none" = silent. Tunes are original and synthesised in the
-    // browser (project_group/src/lib/wishMusic.js): keep the ids in sync.
+    // tune, "none" = silent, "custom" = the donor's own song (wishAudio).
+    // Tunes are original and synthesised in the browser
+    // (project_group/src/lib/wishMusic.js): keep the ids in sync.
     wishMusic: {
       type: String,
-      enum: ["auto", "party", "romantic", "anthem", "lullaby", "warm", "calm", "none"],
+      enum: ["auto", "party", "romantic", "anthem", "lullaby", "warm", "calm", "none", "custom"],
       default: "auto",
+    },
+
+    // The donor's own song, uploaded from their device after payment.
+    // Set together with wishMusic = "custom".
+    wishAudio: {
+      type: new mongoose.Schema(
+        {
+          driveFileId: { type: String, required: true },
+          url: { type: String, required: true },
+          name: { type: String, default: "" },
+          mimeType: { type: String, required: true },
+          size: { type: Number, required: true },
+        },
+        { _id: false }
+      ),
+      default: null,
     },
 
     amount: {
